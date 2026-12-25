@@ -7,7 +7,8 @@ const LIST = '撕啦';
 
 function ask(tool, req, patience = 20_000) {
   return new Promise((resolve, reject) => {
-    const p = spawn(tool, [], { stdio: ['pipe', 'pipe', 'ignore'] });
+    // “提醒事项”存响铃时间只记几点几分，不记时区，手机按自己的时区去响。所以小程序得在选定的时区里跑，存和读都按它算
+    const p = spawn(tool, [], { stdio: ['pipe', 'pipe', 'ignore'], env: { ...process.env, TZ: zoneId() } });
     const timer = setTimeout(() => p.kill(), patience);
     let out = '';
     p.stdout.setEncoding('utf8').on('data', (s) => { out += s; });
@@ -27,10 +28,11 @@ function ask(tool, req, patience = 20_000) {
 export const reminders = (tool) => ({
   way: 'reminders',
   every: 2 * 60_000,
+  zone: zoneId,
   connect: () => ask(tool, { op: 'ask' }, 5 * 60_000), // 系统会弹窗问人，慢慢等
   pull: async () => (await ask(tool, { op: 'pull' })).items ?? null,
   async push(put, remove, wrote) {
-    const r = await ask(tool, { op: 'push', zone: zoneId(), put, remove: remove.map((x) => x.ref) });
+    const r = await ask(tool, { op: 'push', put, remove: remove.map((x) => x.ref) });
     for (const x of r.put) wrote(x.key, x.ref, x.due);
     for (const x of remove) wrote(x.key, null);
   },

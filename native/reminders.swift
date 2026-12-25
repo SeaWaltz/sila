@@ -3,11 +3,12 @@
 //   {"op":"ask","list":"撕啦"}            没问过就弹窗问，准了就建好列表
 //   {"op":"pull","list":"撕啦"}           列表里现在有什么；列表不在了 items 为 null
 //   {"op":"push","list":"撕啦","put":[…],"remove":[…]}
+// 时区跟着环境变量 TZ，由叫它的人定：闹钟只存得下几点几分，读和写得在同一个时区里。
 import EventKit
 import Foundation
 
 struct Put: Decodable { let key: String; let ref: String?; let title: String; let note: String; let due: Double }
-struct Request: Decodable { let op: String; let list: String?; let zone: String?; let put: [Put]?; let remove: [String]? }
+struct Request: Decodable { let op: String; let list: String?; let put: [Put]?; let remove: [String]? }
 
 func reply(_ object: [String: Any]) -> Never {
   FileHandle.standardOutput.write(try! JSONSerialization.data(withJSONObject: object))
@@ -92,7 +93,6 @@ case "pull":
 case "push":
   let list = findList(name, in: source) ?? makeList(name, in: source)
   let open = fetch(store.predicateForIncompleteReminders(withDueDateStarting: nil, ending: nil, calendars: [list]))
-  let zone = q.zone.flatMap(TimeZone.init(identifier:)) ?? .current
   var saved: [(String, EKReminder)] = []
   do {
     for ref in q.remove ?? [] {
@@ -106,7 +106,7 @@ case "push":
       if r.calendar == nil { r.calendar = list }
       r.title = p.title
       r.notes = p.note.isEmpty ? nil : p.note
-      r.dueDateComponents = gregorian.dateComponents(in: zone, from: at).trimmed
+      r.dueDateComponents = gregorian.dateComponents(in: .current, from: at).trimmed
       r.alarms?.forEach(r.removeAlarm)
       r.addAlarm(EKAlarm(absoluteDate: at))
       try store.save(r, commit: false)

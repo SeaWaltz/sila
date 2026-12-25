@@ -32,7 +32,8 @@ h2:first-child { margin-top: 4px; }
 .tail { margin-top: 26px; font-size: 14px; color: var(--dim); display: flex; gap: 14px; }
 .set { display: flex; align-items: center; gap: 24px; padding: 15px 0; border-bottom: 1px solid var(--line); }
 .set > div:first-child { flex: 1; min-width: 0; }
-.set p { margin-top: 2px; font-size: 13.5px; line-height: 21px; color: var(--dim); overflow-wrap: anywhere; }
+.set p, .set ul { margin-top: 2px; font-size: 13.5px; line-height: 21px; color: var(--dim); overflow-wrap: anywhere; }
+.set ul { margin-bottom: 0; padding-left: 18px; }
 .set p.bad { color: #c0392b; }
 @media (prefers-color-scheme: dark) { .set p.bad { color: #ff9a8d; } }
 .btn { min-height: 32px; padding: 3px 13px; font-size: 14px; border: 1px solid var(--line); border-radius: 4px; background: var(--field); }

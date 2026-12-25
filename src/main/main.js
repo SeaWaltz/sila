@@ -351,7 +351,6 @@ function ring(due, first) {
   if (!first) return;
   const [n] = due;
   const late = Date.now() - n.due > 5 * MINUTE;
-  if (!late && system.phone.way === 'reminders' && due.every((x) => phone.has(x.id, x.due))) return; // Mac 上“提醒事项”自己会弹一条，不弹两条
   if (due.length > 1) notify(late ? `错过了 ${due.length} 件` : `${due.length} 件事到点了`, due.map((x) => firstLine(x.text)).join('、'), () => showSheet(false));
   else notify(late ? `到点了（原定${formatDue(n.due)}）` : '到点了', firstLine(n.text), () => showSheet(false));
 }
@@ -420,6 +419,7 @@ function changeZone(id) {
     const due = rezone(n, from);
     if (due !== n.due) store.update(n.id, { due });
   }
+  phone.poke();
   if (alive(sheet)) sheet.webContents.send('sila:zone', settings().zone);
 }
 let cutSeen = null; // 手机断开的事，这一回已经说过了

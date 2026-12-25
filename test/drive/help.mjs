@@ -1,3 +1,4 @@
+import { app } from 'electron';
 import fs from 'node:fs';
 export const OUT = process.env.SILA_OUT ?? '/tmp/sila-shots';
 fs.mkdirSync(OUT, { recursive: true });
@@ -26,10 +27,13 @@ export function finish(app) { const bad = checks.filter((x) => !x).length; conso
 export const guard = (f) => async (c) => { try { await f(c); } catch (e) { console.log('  ✗ 中断：', e.stack); checks.push(false); } finish(c.app); };
 export const p0 = {};
 /** 每组测试都从一张干净的纸开始 */
+/** 测试窗口就开在屏幕上，有人正用着电脑：不收真鼠标，免得混进来。sendInputEvent 送的照样收 */
+function deaf(w) { w.setIgnoreMouseEvents(true); w.setIgnoreMouseEvents = () => {}; }
 export async function begin(c, texts = []) {
   const { sheet, stage } = c.windows();
   for (const w of [sheet, stage]) w.webContents.on('console-message', (e) => { if (e.level !== 'info') console.log('[页面]', e.level, e.message, e.lineNumber); });
   await until(() => sheet.isVisible(), 8000, '纸'); await sleep(250);
+  deaf(sheet); app.on('browser-window-created', (_, w) => deaf(w));
   sheet.webContents.debugger.attach('1.3'); await sheet.webContents.debugger.sendCommand('Emulation.setFocusEmulationEnabled', { enabled: true });
   p0.peek = (await js(sheet, `document.querySelector('#lift').classList.contains('peek')`)); if (c.store.local.sheet.peek ?? true) { sheet.webContents.send('sila:do', 'peek'); await sleep(80); } // 收成一条另外测，别的都摊开着测
   p0.first = c.onPaper().map((n) => `${n.status}|${n.text}`);

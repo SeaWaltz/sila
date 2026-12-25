@@ -1,4 +1,4 @@
-import { guard, sleep, js, key, type, check, begin } from './help.mjs';
+import { guard, sleep, js, key, type, check, begin, until } from './help.mjs';
 export const run = guard(async (c) => {
   const p = await begin(c); const { sheet } = p;
   await p.write('买猫粮'); await p.write('明天下午三点半交报告');
@@ -15,7 +15,7 @@ export const run = guard(async (c) => {
   await p.click(1, 0.2); check('改的时候看到原话', (await js(sheet, `document.querySelector('[contenteditable].txt:not(#write)').innerText`)) === '明天下午三点半交报告');
   await key(sheet, 'Escape'); await p.click(2, 0.2); await js(sheet, `getSelection().selectAllChildren(document.activeElement);document.execCommand('delete')`); await key(sheet, 'Return'); await sleep(200);
   check('删空了这条就没了，撤销能找回来', (await p.lines()).length === 2 && p.find('没按回车就走开').dropped, await p.lines()); c.undo(); await sleep(250); check('找回来了', (await p.lines())[2] === '没按回车就走开|', await p.lines()); c.CALLS.drop(null, p.find('没按回车就走开').id); await sleep(200);
-  await js(sheet, `document.querySelector('#write').focus()`); await type(sheet, '第一行'); await key(sheet, 'Return', ['shift']); sheet.webContents.sendInputEvent({ type: 'char', keyCode: '\r', modifiers: ['shift'] }); await type(sheet, '第二行'); await key(sheet, 'Return'); await sleep(250);
+  await js(sheet, `document.querySelector('#write').focus()`); await type(sheet, '第一行'); await key(sheet, 'Return', ['shift']); sheet.webContents.sendInputEvent({ type: 'char', keyCode: '\r', modifiers: ['shift'] }); await until(() => js(sheet, `document.querySelector('#write').innerText.includes('\\n')`), 3000, '换行'); await type(sheet, '第二行'); await key(sheet, 'Return'); await sleep(250);
   check('Shift 加回车可以换行', !!p.find('第一行\n第二行'), c.activeNotes().map((n) => n.text));
   await js(sheet, `document.activeElement.blur()`); p.m.move(2, 2); await sleep(60); await js(sheet, `document.dispatchEvent(new MouseEvent('mouseleave'))`);
   const day = () => js(sheet, `document.querySelector('#day').textContent`); const hover = (on) => js(sheet, `document.querySelector('#lift').dispatchEvent(new MouseEvent('mouse${on ? 'enter' : 'leave'}'))`);

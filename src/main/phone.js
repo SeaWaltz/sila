@@ -4,6 +4,7 @@
 // driver = {
 //   way: 'reminders' | 'calendar',
 //   every: 隔多久看一眼手机那边（毫秒）,
+//   zone()                                响铃时间按哪个时区存的。存的就是准确时刻、不分时区的，不写这个
 //   connect(...args) → { who }            第一次接通，失败就抛 PhoneError
 //   pull() → [{ ref, title, due, done }]  手机上现在有的；整个列表都没了返回 null
 //   push(puts, removes, wrote)            每办成一条就叫一次 wrote(key, ref, at)，拿掉的 ref 是 null
@@ -45,7 +46,7 @@ export function wanted(notes, now) {
 const split = (key) => { const i = key.lastIndexOf('@'); return [key.slice(0, i), Number(key.slice(i + 1))]; };
 
 export class Phone {
-  /** local.phone 只留在本机：{ on, who, sent: { key: { ref, sig, at, gone } }, trial } */
+  /** local.phone 只留在本机：{ on, who, zone, sent: { key: { ref, sig, at, gone } }, trial } */
   constructor({ local, save, notes, driver, onDone, onMove, onChange }) {
     Object.assign(this, { local, save, notes, driver, onDone, onMove, onChange });
     this.fail = null;
@@ -58,8 +59,6 @@ export class Phone {
 
   get on() { return !!this.local.phone?.on; }
   get broken() { return this.on && !!this.fail && NEEDS_HAND.includes(this.fail); }
-  /** 这一次到点，手机那边也有一条 */
-  has(id, due) { const s = this.local.phone?.sent[`${id}@${due}`]; return !!s && !s.gone; }
   view() {
     const { who, trial } = this.local.phone ?? {};
     return { way: this.driver().way, on: this.on, who, trial: trial > Date.now() - 10 * MIN ? trial : null, tried: trial <= Date.now(), at: this.at, fail: this.fail };
@@ -148,10 +147,14 @@ export class Phone {
     if (was !== this.fail || asked) this.onChange();
   }
 
+  /** 手机上那些响铃时间，还是不是按现在的时区存的。不是的话，读回来的时间不作数，得全部重放 */
+  get sameZone() { return (this.local.phone.zone ?? null) === (this.driver().zone?.() ?? null); }
+
   /** 看看手机那边：打了勾的、改了时间的、删掉的 */
   async look() {
     const { sent } = this.local.phone;
     if (!Object.keys(sent).length) return;
+    const { sameZone } = this;
     const there = await this.driver().pull();
     if (!there) { this.local.phone.sent = {}; return; } // 整个列表被删了：重新放一遍
     const byRef = new Map(there.map((x) => [x.ref, x]));
@@ -159,9 +162,12 @@ export class Phone {
       if (s.gone) continue;
       const [id, due] = split(key);
       const x = byRef.get(s.ref) ?? there.find((t) => t.title === s.sig.split('\n')[0] && Math.abs(t.due - s.at) < MIN);
-      if (!x) { s.gone = true; continue; } // 在手机上删掉的，不再放回去；纸上那件不动
+      if (!x) { // 在手机上删掉的，不再放回去；纸上那件不动
+        if (sameZone) s.gone = true; else delete sent[key]; // 也可能只是对不上时间：宁可多放一条，不能漏
+        continue;
+      }
       s.ref = x.ref;
-      if (x.done) { s.gone = true; this.onDone(id, due); } else if (x.due && Math.abs(x.due - s.at) >= MIN && x.due > Date.now()) {
+      if (x.done) { s.gone = true; this.onDone(id, due); } else if (sameZone && x.due && Math.abs(x.due - s.at) >= MIN && x.due > Date.now()) {
         if (this.onMove(id, due, x.due)) { delete sent[key]; sent[`${id}@${x.due}`] = { ...s, at: x.due }; } else s.at = x.due;
       }
     }
@@ -170,6 +176,8 @@ export class Phone {
   async push() {
     const now = Date.now();
     const p = this.local.phone;
+    const { sameZone } = this;
+    const zone = this.driver().zone?.();
     const want = wanted(this.notes(), now);
     if (p.trial) {
       if (now < p.trial + 10 * MIN) want.set(`trial@${p.trial}`, { title: '手机响了，就说明连上了', note: '这一条过一会儿会自己消失。', due: p.trial });
@@ -179,20 +187,21 @@ export class Phone {
     const removes = [];
     for (const [key, w] of want) {
       const s = p.sent[key];
-      if (s ? !s.gone && s.sig !== `${w.title}\n${w.note}` : w.due > now - MIN) puts.push({ key, ref: s?.ref ?? null, ...w });
+      if (s ? !s.gone && (!sameZone || s.sig !== `${w.title}\n${w.note}`) : w.due > now - MIN) puts.push({ key, ref: s?.ref ?? null, ...w });
     }
     for (const [key, s] of Object.entries(p.sent)) {
       if (want.has(key)) continue;
       if (s.gone) delete p.sent[key];
       else removes.push({ key, ref: s.ref });
     }
-    if (!puts.length && !removes.length) return;
+    if (!puts.length && !removes.length) { if (!sameZone) p.zone = zone; return; }
     try {
       await this.driver().push(puts, removes, (key, ref, at) => {
         if (ref === null) { delete p.sent[key]; return; }
         const w = want.get(key);
         p.sent[key] = { ref, sig: `${w.title}\n${w.note}`, at: at ?? w.due };
       });
+      if (!sameZone) p.zone = zone;
     } catch (e) {
       if (e.code !== 'lost' || this.relaying) throw e;
       p.sent = {}; // 日历被删了：建一个新的，全部重新放

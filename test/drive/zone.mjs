@@ -1,4 +1,6 @@
 import { guard, sleep, js, check, begin, shot, until } from './help.mjs';
+import { zoneId } from '../../src/shared/time.js';
+import { zoneOffset } from '../../src/shared/zones.js';
 const MIN = 60e3; const H = 3600e3;
 // 自己选时区：电脑是哪个时区都一样，按选的算
 export const run = guard(async (c) => {
@@ -6,8 +8,10 @@ export const run = guard(async (c) => {
   const iso = (t) => new Date(t).toISOString().slice(0, 16); const day = (z, t = Date.now(), o = {}) => new Intl.DateTimeFormat('en-CA', { timeZone: z, year: 'numeric', month: '2-digit', day: '2-digit', ...o }).format(t);
   const head = (z) => { const [, m, d] = day(z).split('-').map(Number); return `${m}月${d}日`; };
   const shows = () => js(sheet, `document.querySelector('#day').textContent`);
-  const items = new Map(); let k = 0; const has = (t) => [...items.values()].find((x) => x.title === t);
-  system.phone = { way: 'reminders', every: 60e3, connect: async () => ({ who: 'iCloud' }), pull: async () => [...items].map(([ref, x]) => ({ ref, ...x })), push: async (put, remove, wrote) => { for (const x of put) { const ref = x.ref ?? `r${++k}`; items.set(ref, { title: x.title, due: x.due, done: false }); wrote(x.key, ref, x.due); } for (const x of remove) { items.delete(x.ref); wrote(x.key, null); } } };
+  // 假的“提醒事项”和真的一样，只记几点几分，读的时候按当时的时区补回来
+  const shift = (t) => { const [, s, h, m] = /UTC([+-])(\d+)(?::(\d+))?/.exec(zoneOffset(zoneId(), t)); return (s === '-' ? -1 : 1) * (+h * 60 + +(m ?? 0)) * MIN; }; const real = (x) => ({ ...x, due: x.wall - shift(x.wall) });
+  const items = new Map(); let k = 0; const has = (t) => { const x = [...items.values()].find((i) => i.title === t); return x && real(x); };
+  system.phone = { way: 'reminders', every: 60e3, zone: zoneId, connect: async () => ({ who: 'iCloud' }), pull: async () => [...items].map(([ref, x]) => ({ ref, ...real(x) })), push: async (put, remove, wrote) => { for (const x of put) { const ref = x.ref ?? `r${++k}`; items.set(ref, { title: x.title, wall: x.due + shift(x.due), done: false }); wrote(x.key, ref, x.due); } for (const x of remove) { items.delete(x.ref); wrote(x.key, null); } } };
   await phone.connect(); c.openList('settings'); const list = await until(() => c.windows().list?.isVisible() && c.windows().list, 6000, '设置'); await sleep(500);
   const choose = async (id) => { await js(list, `(()=>{const s=document.querySelector('select');s.value=${JSON.stringify(id)};s.dispatchEvent(new Event('change'))})()`); await sleep(500); };
   const now = () => js(list, `document.querySelector('.now').textContent`); const picked = () => js(list, `document.querySelector('select').selectedOptions[0].textContent`);
@@ -24,7 +28,8 @@ export const run = guard(async (c) => {
 
   await choose('America/New_York'); check('换到纽约：三点还是三点，四点半还是四点半', (await p.lines()).some((l) => l.startsWith('开会|') && l.includes('15:00')) && (await p.lines()).some((l) => l.startsWith('交材料|') && l.includes('16:30')) && iso(paper.due) !== `${target.slice(0, 10)}T08:30`, await p.lines());
   check('“半小时后”不动', fire.due === f0); check('每天 9 点：是纽约的 9 点', new Intl.DateTimeFormat('en-GB', { timeZone: 'America/New_York', hour: '2-digit', minute: '2-digit' }).format(pill.due) === '09:00', iso(pill.due));
-  await sleep(1000); check('手机上跟着换，一件只有一条', has('后天下午三点开会')?.due === meet.due && has('交材料')?.due === paper.due && [...items.values()].filter((x) => x.title === '交材料').length === 1);
+  await sleep(1000); check('手机上跟着换，一件只有一条', has('后天下午三点开会')?.due === meet.due && has('交材料')?.due === paper.due && [...items.values()].filter((x) => x.title === '交材料').length === 1); check('没动时间的那件，手机上也按新时区重放', has('半小时后关火')?.due === f0 && fire.due === f0, [has('半小时后关火')?.due - f0, fire.due - f0]);
+  await phone.sync(true); await sleep(200); check('看过手机以后，纸上的时间没被改掉', fire.due === f0 && has('后天下午三点开会')?.due === meet.due && (await p.lines()).some((l) => l.startsWith('开会|') && l.includes('15:00')));
   c.CALLS.tomorrow(null, [paper.id]); await sleep(150); check('“明早 9 点”是纽约的 9 点', (await p.lines()).some((l) => l.startsWith('交材料|') && l.includes('09:00')), await p.lines()); c.undo(); await sleep(150);
   const at = paper.due; store.update(paper.id, { due: at }); c.CALLS.set(null, 'zone', 'America/New_York'); await sleep(100); check('再选同一个，什么都不变', paper.due === at);
   await choose('Asia/Shanghai'); check('换回北京，回到原来的时刻', iso(meet.due).endsWith('T07:00') && iso(paper.due) === `${target.slice(0, 10)}T08:30`, [iso(meet.due), iso(paper.due)]);

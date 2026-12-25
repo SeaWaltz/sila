@@ -80,9 +80,14 @@ const pretty = (k) => (MAC
 // ── 手机也提醒 ──
 const PHONE = {
   reminders: {
-    intro: '用的是苹果自带的“提醒事项”。iPhone 和这台 Mac 登录同一个 Apple 账户就行，内容只经过你自己的 iCloud。',
+    intro: '用的是苹果自带的“提醒事项”。iPhone 和这台 Mac 登录同一个 Apple 账户就行，内容只经过你自己的 iCloud。手机上删掉过“提醒事项”的，先去 App Store 装回来。',
     on: '写了时间的事会放进“提醒事项”的“撕啦”列表，电脑关着手机也会响。在手机上打勾，这边也会勾掉。',
-    quiet: '没响的话，在手机上看看：设置 → 你的名字 → iCloud，“提醒事项”开了没有。',
+    quiet: () => [
+      '没有“撕啦”列表：设置 → 你的名字 → iCloud，打开“提醒事项”。',
+      '没弹出来：设置 → 通知 → 提醒事项，打开通知。专注模式开着也会挡住。',
+      '弹出来了，没声音：关掉静音。再到 设置 → 声音与触感，调大铃声，看“提醒事项”选的是不是“无”。',
+      `时间不对：手机的时区要和撕啦一样，撕啦现在按${zoneName(zoneId())}时间。`,
+    ],
     left: (n) => `手机上还有 ${n} 条没拿掉，到点还会响。到“提醒事项”的“撕啦”列表里删掉就行。`,
     wait: '系统会问一句，点“允许”。',
     why: {
@@ -95,7 +100,11 @@ const PHONE = {
   calendar: {
     intro: '用的是 iPhone 自带的“日历”，手机上不用装别的，内容只经过你自己的 iCloud。',
     on: '写了时间的事会放进手机“日历”里的“撕啦”，电脑关着手机也会响。打勾、改时间还是在电脑上。',
-    quiet: '没响的话，在手机上看看：设置 → 你的名字 → iCloud，“日历”开了没有；设置 → 通知 → 日历，允许了没有。',
+    quiet: () => [
+      '没有“撕啦”日历：设置 → 你的名字 → iCloud，打开“日历”。',
+      '没弹出来：设置 → 通知 → 日历，打开通知。专注模式开着也会挡住。',
+      '弹出来了，没声音：关掉静音。再到 设置 → 声音与触感，调大铃声，看“日历”选的是不是“无”。',
+    ],
     left: (n) => `手机上还有 ${n} 条没拿掉，到点还会响。到“日历”里把“撕啦”删掉就行。`,
     wait: '正在连苹果的服务器。',
     why: {
@@ -145,7 +154,8 @@ function phoneSet() {
       !ph.form && ph.busy && h('p', { role: 'status' }, t.wait),
       !ph.form && !ph.busy && why && h('p', { className: 'bad', role: 'alert' }, why),
       ph.left > 0 && h('p', { className: 'bad', role: 'alert' }, t.left(ph.left)),
-      p.on && !why && p.trial && h('p', { role: 'status' }, p.tried ? `手机刚才 ${hhmm(p.trial)} 应该响过了。${t.quiet}` : `手机 ${hhmm(p.trial)} 会响一下。${t.quiet}`),
+      p.on && !why && p.trial && h('p', { role: 'status' }, p.tried ? `手机刚才 ${hhmm(p.trial)} 应该响过了。没响的话，在手机上看看：` : `手机 ${hhmm(p.trial)} 会响一下。没响的话，在手机上看看：`),
+      p.on && !why && p.trial && h('ul', {}, ...t.quiet().map((x) => h('li', {}, x))),
       p.on && !why && !p.trial && p.at && h('p', {}, `${p.way === 'calendar' ? `账户 ${p.who}，` : ''}${formatDue(p.at)} 同步过。`),
       !ph.busy && (p.on || fix) && h('div', { className: 'btns' },
         fix && h('button', { className: 'btn', onclick: () => (fix[1] ? sila.call('phonePage', fix[1]) : phoneOn()) }, fix[0]),

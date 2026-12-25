@@ -1,5 +1,10 @@
 import { expect, test, beforeEach } from 'bun:test';
 import { Phone, PhoneError, wanted } from '../src/main/phone.js';
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
+import { reminders } from '../src/main/reminders.js';
+import { setZone } from '../src/shared/time.js';
 import { icloud, looksRight, tags, toICS } from '../src/main/icloud.js';
 
 const MIN = 60e3; const H = 60 * MIN; const DAY = 24 * H;
@@ -96,6 +101,40 @@ test('试一下：两分钟后响，过十分钟自己收走', async () => {
   clock += 13 * MIN; await phone.sync(false); expect(list.size).toBe(0); expect(phone.view().trial).toBe(null);
 });
 test('接通没成：说明原因，开关不会假装开着', async () => { trouble = 'access'; expect(await phone.connect()).toEqual({ error: 'access' }); expect(phone.on).toBe(false); });
+
+// ── 换时区：“提醒事项”只记得住几点几分 ──
+/** 和真的一样：存的时候丢掉时区，读的时候按当时的时区补回来 */
+function wallClock(start) {
+  const hours = { 'Asia/Shanghai': 8, 'America/Los_Angeles': -8 }; const d = phone.driver(); const { pull, push } = d; let z = start;
+  d.zone = () => z;
+  d.push = (puts, removes, wrote) => push(puts.map((p) => ({ ...p, due: p.due + hours[z] * H })), removes, (key, ref, at) => wrote(key, ref, at && at - hours[z] * H));
+  d.pull = async () => (await pull())?.map((x) => ({ ...x, due: x.due - hours[z] * H })) ?? null;
+  return { to: (to) => { z = to; }, rings: (title) => the(title).due - 8 * H }; // 手机在北京：到点的真正时刻
+}
+test('换了时区：手机上的全部重放，不会当成在手机上改过时间', async () => {
+  const w = wallClock('America/Los_Angeles'); notes = [note(), note({ id: 'bbbbbb-1', text: '别的', due: at(24, 20) })]; await phone.connect();
+  expect(w.rings('交房租')).not.toBe(at(24, 15)); w.to('Asia/Shanghai'); await phone.sync(true);
+  expect(moved).toEqual([]); expect([w.rings('交房租'), w.rings('别的')]).toEqual([at(24, 15), at(24, 20)]); expect(list.size).toBe(2);
+  said(); await phone.sync(true); expect(said()).toBe(''); expect(moved).toEqual([]);
+  the('交房租').due += H; await phone.sync(true); expect(moved).toEqual([['aaaaaa-1', at(24, 15), at(24, 16)]]); // 真在手机上改的，照样认
+});
+test('从 3.9.0 更新上来：账本里没写时区，也重放一遍', async () => {
+  const w = wallClock('America/Los_Angeles'); notes = [note()]; await phone.connect(); delete phone.local.phone.zone; w.to('Asia/Shanghai');
+  await phone.sync(false); expect(w.rings('交房租')).toBe(at(24, 15)); expect(phone.local.phone.zone).toBe('Asia/Shanghai'); expect(list.size).toBe(1);
+});
+test('换时区的当口：手机上打的勾照样算数，对不上号的重新放，不会漏', async () => {
+  const w = wallClock('America/Los_Angeles'); notes = [note(), note({ id: 'bbbbbb-1', text: '别的' })]; await phone.connect(); the('别的').done = true; list.delete([...list].find(([, x]) => x.title === '交房租')[0]);
+  w.to('Asia/Shanghai'); await phone.sync(true); expect(done).toEqual([['bbbbbb-1', at(24, 15)]]); expect(w.rings('交房租')).toBe(at(24, 15));
+});
+test('重放时断网：下回接着放完', async () => {
+  const w = wallClock('America/Los_Angeles'); notes = [note()]; await phone.connect(); w.to('Asia/Shanghai'); trouble = 'offline'; await phone.sync(true); expect(phone.fail).toBe('offline');
+  trouble = null; await phone.sync(true); expect(w.rings('交房租')).toBe(at(24, 15)); expect(moved).toEqual([]);
+});
+test('和“提醒事项”传话的小程序，跑在选定的时区里', async () => {
+  const dir = mkdtempSync(path.join(tmpdir(), 'sila-tool-')); const tool = path.join(dir, 'tool');
+  writeFileSync(tool, '#!/bin/sh\ncat >/dev/null\nprintf \'{"items":[{"title":"%s"}]}\' "$TZ"\n', { mode: 0o755 });
+  try { for (const z of ['Asia/Shanghai', 'America/New_York']) { setZone(z); const d = reminders(tool); expect(d.zone()).toBe(z); expect((await d.pull())[0].title).toBe(z); } } finally { setZone(null); rmSync(dir, { recursive: true }); }
+});
 
 // ── 日历 ──
 test('日历条目：时间、闹钟、特殊符号、长行折叠都对', () => {
