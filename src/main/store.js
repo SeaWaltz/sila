@@ -24,6 +24,7 @@ export const DEFAULT_SETTINGS = {
   morning: true,
   evening: true,
   updates: true,
+  alarm: true, // 手机像闹钟一样响
   zone: null, // null：跟着电脑
   dataDir: null,
 };

@@ -680,9 +680,10 @@ const CALLS = {
       if (!bindHotkey()) { settings().hotkey = before; bindHotkey(); return { error: `「${value}」已经被别的软件占用了，换一个试试` }; }
     } else if (key === 'paper' && PAPERS.some(([p]) => p === value)) { settings().paper = value; sheet.webContents.send('sila:paper', value); }
     else if (key === 'zone') changeZone(value);
-    else if (['sound', 'onTop', 'morning', 'evening', 'updates'].includes(key)) settings()[key] = !!value;
+    else if (['sound', 'onTop', 'morning', 'evening', 'updates', 'alarm'].includes(key)) settings()[key] = !!value;
     if (key === 'sound') sheet.webContents.send('sila:sound', !!value);
     if (key === 'onTop') float(sheet, !!value);
+    if (key === 'alarm') phone.poke();
     store.saveLocal();
     refresh();
     return {};
@@ -868,7 +869,7 @@ app.whenReady().then(async () => {
   setZone(settings().zone);
   updater = new Updater({ version: app.getVersion(), local: store.local, save: () => store.saveLocal(), kit: () => system.update, on: () => settings().updates, onChange: refresh });
   phone = new Phone({
-    local: store.local, save: () => store.saveLocal(), notes: () => [...store.notes.values()], driver: () => system.phone,
+    local: store.local, save: () => store.saveLocal(), notes: () => [...store.notes.values()], driver: () => system.phone, alarm: () => settings().alarm,
     onDone: doneOnPhone, onMove: movedOnPhone, onChange: refresh,
   });
   appMenu();

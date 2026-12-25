@@ -85,7 +85,9 @@ const PHONE = {
     quiet: () => [
       '没有“撕啦”列表：设置 → 你的名字 → iCloud，打开“提醒事项”。',
       '没弹出来：设置 → 通知 → 提醒事项，打开通知。专注模式开着也会挡住。',
-      '弹出来了，没声音：关掉静音。再到 设置 → 声音与触感，调大铃声，看“提醒事项”选的是不是“无”。',
+      data.settings.alarm
+        ? '弹出来了，没像闹钟那样响：手机要 iOS 26.2 或更新，再到 设置 → App → 提醒事项，打开“闹钟”。有几台苹果设备的，只有“查找”里代表你位置的那台会响。'
+        : '弹出来了，没声音：关掉静音。再到 设置 → 声音与触感，调大铃声，看“提醒事项”选的是不是“无”。',
       `时间不对：手机的时区要和撕啦一样，撕啦现在按${zoneName(zoneId())}时间。`,
     ],
     left: (n) => `手机上还有 ${n} 条没拿掉，到点还会响。到“提醒事项”的“撕啦”列表里删掉就行。`,
@@ -167,6 +169,16 @@ function phoneSet() {
     h('button', { className: 'switch', role: 'switch', 'aria-checked': String(p.on), 'aria-label': '到点时 iPhone 也响', 'aria-busy': String(ph.busy), onclick: flip }));
 }
 
+const WEAK = { none: '这台 Mac 的系统设不了，手机上只弹通知。把 macOS 更新到最新再试。', fail: '刚才没设成，手机上可能只弹通知。关掉再打开试试。' };
+function alarmSet(toggle) {
+  const { on, way, weak } = data.phone;
+  if (!on || way !== 'reminders') return null;
+  const row = toggle('alarm', '像闹钟一样响', '手机静音也响，一直响到你关掉。手机第一次会问能不能用闹钟，点“允许”。关掉这里，就只弹通知。', data.settings.alarm);
+  row.id = 'alarm';
+  if (data.settings.alarm && weak) row.firstChild.append(h('p', { className: 'bad', role: 'alert' }, WEAK[weak]));
+  return row;
+}
+
 // ── 时区 ──
 let zones = null; // 四百来个，用到才算
 function zoneSet(set) {
@@ -241,6 +253,7 @@ function settings() {
     zoneSet(set),
     toggle('openAtLogin', '开机就启动', '不开着它，到点就没法叫你。', data.openAtLogin),
     phoneSet(),
+    alarmSet(toggle),
     toggle('onTop', '总在最前', '不会被别的窗口盖住。', s.onTop),
     toggle('morning', '每天早上说一声', '早上 9 点后，告诉你还有几件没办、最旧的是哪件。', s.morning),
     toggle('evening', '傍晚清一次', '下午 6 点后，问你没写时间的事要不要挪到明天。', s.evening),

@@ -29,11 +29,13 @@ export const reminders = (tool) => ({
   way: 'reminders',
   every: 2 * 60_000,
   zone: zoneId,
+  alarms: true,
   connect: () => ask(tool, { op: 'ask' }, 5 * 60_000), // 系统会弹窗问人，慢慢等
   pull: async () => (await ask(tool, { op: 'pull' })).items ?? null,
   async push(put, remove, wrote) {
     const r = await ask(tool, { op: 'push', put, remove: remove.map((x) => x.ref) });
     for (const x of r.put) wrote(x.key, x.ref, x.due);
     for (const x of remove) wrote(x.key, null);
+    return r.alarm;
   },
 });

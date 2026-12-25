@@ -2,12 +2,12 @@
 //   {"op":"status"}                      只看有没有权限，不弹窗
 //   {"op":"ask","list":"撕啦"}            没问过就弹窗问，准了就建好列表
 //   {"op":"pull","list":"撕啦"}           列表里现在有什么；列表不在了 items 为 null
-//   {"op":"push","list":"撕啦","put":[…],"remove":[…]}
+//   {"op":"push","list":"撕啦","put":[…],"remove":[…]}  回 alarm：像闹钟一样响设成了没有，ok / none / fail
 // 时区跟着环境变量 TZ，由叫它的人定：闹钟只存得下几点几分，读和写得在同一个时区里。
 import EventKit
 import Foundation
 
-struct Put: Decodable { let key: String; let ref: String?; let title: String; let note: String; let due: Double }
+struct Put: Decodable { let key: String; let ref: String?; let title: String; let note: String; let due: Double; let alarm: Bool? }
 struct Request: Decodable { let op: String; let list: String?; let put: [Put]?; let remove: [String]? }
 
 func reply(_ object: [String: Any]) -> Never {
@@ -63,6 +63,48 @@ func fetch(_ predicate: NSPredicate) -> [EKReminder] {
   return found
 }
 
+// ── 像闹钟一样响（“提醒事项”里的“紧急”）──
+// 苹果没公开这个开关，只能找系统内部的 ReminderKit。每一步都先看有没有再用：哪天系统改了，就退回普通通知，不会崩。
+@objc private protocol Kit {
+  @objc(objectIDWithUUID:) func objectID(_ uuid: NSUUID) -> AnyObject?
+  @objc(fetchReminderWithObjectID:error:) func fetch(_ id: AnyObject, _ error: NSErrorPointer) -> AnyObject?
+  @objc(initWithStore:) func begin(_ store: AnyObject) -> AnyObject?
+  @objc(updateReminder:) func change(_ reminder: AnyObject) -> AnyObject?
+  @objc(urgentAlarmContext) func urgent() -> AnyObject?
+  @objc(setIsUrgentStateEnabledForCurrentUser:) func setUrgent(_ on: Bool)
+  @objc(saveSynchronouslyWithError:) func saveNow(_ error: NSErrorPointer) -> Bool
+}
+func kit(_ name: String, _ needs: Selector...) -> NSObject.Type? {
+  guard dlopen("/System/Library/PrivateFrameworks/ReminderKit.framework/ReminderKit", RTLD_NOW) != nil,
+    let c = NSClassFromString(name) as? NSObject.Type, needs.allSatisfy(c.instancesRespond) else { return nil }
+  return c
+}
+var canRing: Bool {
+  kit("REMReminder")?.responds(to: #selector(Kit.objectID)) == true && kit("REMStore", #selector(Kit.fetch)) != nil
+    && kit("REMSaveRequest", #selector(Kit.begin), #selector(Kit.change), #selector(Kit.saveNow)) != nil
+    && kit("REMReminderChangeItem", #selector(Kit.urgent)) != nil
+    && kit("REMReminderUrgentAlarmContextChangeItem", #selector(Kit.setUrgent)) != nil
+}
+/// 刚存好的几条，设成响或不响。ok 都设成了，none 这台电脑或这个账户没有这回事，fail 没设成
+func ring(_ want: [(ref: String, on: Bool)]) -> String {
+  guard canRing, let reminders = kit("REMReminder") as AnyObject?, let store = kit("REMStore")?.init() as AnyObject?,
+    let blank = kit("REMSaveRequest")?.perform(NSSelectorFromString("alloc"))?.takeUnretainedValue(),
+    let request = blank.begin?(store) ?? nil else { return "none" }
+  var all = true
+  for x in want {
+    guard let uuid = NSUUID(uuidString: x.ref), let id = reminders.objectID?(uuid) ?? nil else { all = false; continue }
+    var found: AnyObject?
+    for go in 0..<6 where found == nil { // 刚存进去的，那边可能要等一下才看得到
+      if go > 0 { Thread.sleep(forTimeInterval: 0.2) }
+      found = store.fetch?(id, nil) ?? nil
+    }
+    guard let reminder = found, let change = request.change?(reminder) ?? nil else { all = false; continue }
+    guard let urgent = change.urgent?() ?? nil else { return "none" }
+    urgent.setUrgent?(x.on)
+  }
+  return request.saveNow?(nil) == true && all ? "ok" : "fail"
+}
+
 let gregorian = Calendar(identifier: .gregorian)
 /// 什么时候响：先看闹钟，再看到期时间。毫秒
 func due(_ r: EKReminder) -> Double? {
@@ -71,7 +113,7 @@ func due(_ r: EKReminder) -> Double? {
 }
 
 guard let q = try? JSONDecoder().decode(Request.self, from: FileHandle.standardInput.readDataToEndOfFile()) else { fail("看不懂的请求") }
-if q.op == "status" { reply(["access": access()]) }
+if q.op == "status" { reply(["access": access(), "alarm": canRing]) }
 if q.op == "ask", access() == "ask" { requestAccess(); store.reset() }
 guard access() == "ok" else { fail(access()) }
 guard let source = account() else { fail("nocloud") }
@@ -93,7 +135,7 @@ case "pull":
 case "push":
   let list = findList(name, in: source) ?? makeList(name, in: source)
   let open = fetch(store.predicateForIncompleteReminders(withDueDateStarting: nil, ending: nil, calendars: [list]))
-  var saved: [(String, EKReminder)] = []
+  var saved: [(put: Put, item: EKReminder)] = []
   do {
     for ref in q.remove ?? [] {
       if let r = store.calendarItem(withIdentifier: ref) as? EKReminder { try store.remove(r, commit: false) }
@@ -110,11 +152,15 @@ case "push":
       r.alarms?.forEach(r.removeAlarm)
       r.addAlarm(EKAlarm(absoluteDate: at))
       try store.save(r, commit: false)
-      saved.append((p.key, r))
+      saved.append((p, r))
     }
     try store.commit()
   } catch { fail("没存进“提醒事项”：\(error.localizedDescription)") }
-  reply(["put": saved.map { key, r -> [String: Any] in ["key": key, "ref": r.calendarItemIdentifier, "due": due(r) ?? NSNull()] }])
+  let rings = saved.compactMap { x in x.put.alarm.map { (ref: x.item.calendarItemIdentifier, on: $0) } }
+  reply([
+    "put": saved.map { x -> [String: Any] in ["key": x.put.key, "ref": x.item.calendarItemIdentifier, "due": due(x.item) ?? NSNull()] },
+    "alarm": rings.isEmpty ? NSNull() : ring(rings),
+  ])
 
 default: fail("看不懂的请求")
 }

@@ -7,7 +7,9 @@
 //   zone()                                响铃时间按哪个时区存的。存的就是准确时刻、不分时区的，不写这个
 //   connect(...args) → { who }            第一次接通，失败就抛 PhoneError
 //   pull() → [{ ref, title, due, done }]  手机上现在有的；整个列表都没了返回 null
-//   push(puts, removes, wrote)            每办成一条就叫一次 wrote(key, ref, at)，拿掉的 ref 是 null
+//   alarms                                能不能让手机像闹钟一样响。能的话，puts 里的 alarm 是 true 响、false 不响、没写就不动它
+//   push(puts, removes, wrote)            每办成一条就叫一次 wrote(key, ref, at)，拿掉的 ref 是 null。
+//                                         返回响法设成了没有：'ok'、'none'（这台电脑设不了）、'fail'，没设就不返回
 //   forget()                              关掉之后忘掉账号
 // }
 import { nextOccurrence } from '../shared/time.js';
@@ -46,9 +48,9 @@ export function wanted(notes, now) {
 const split = (key) => { const i = key.lastIndexOf('@'); return [key.slice(0, i), Number(key.slice(i + 1))]; };
 
 export class Phone {
-  /** local.phone 只留在本机：{ on, who, zone, sent: { key: { ref, sig, at, gone } }, trial } */
-  constructor({ local, save, notes, driver, onDone, onMove, onChange }) {
-    Object.assign(this, { local, save, notes, driver, onDone, onMove, onChange });
+  /** local.phone 只留在本机：{ on, who, zone, alarm, weak, sent: { key: { ref, sig, at, gone } }, trial } */
+  constructor({ local, save, notes, driver, alarm = () => false, onDone, onMove, onChange }) {
+    Object.assign(this, { local, save, notes, driver, alarm, onDone, onMove, onChange });
     this.fail = null;
     this.at = null;
     this.fails = 0;
@@ -60,8 +62,8 @@ export class Phone {
   get on() { return !!this.local.phone?.on; }
   get broken() { return this.on && !!this.fail && NEEDS_HAND.includes(this.fail); }
   view() {
-    const { who, trial } = this.local.phone ?? {};
-    return { way: this.driver().way, on: this.on, who, trial: trial > Date.now() - 10 * MIN ? trial : null, tried: trial <= Date.now(), at: this.at, fail: this.fail };
+    const { who, trial, weak } = this.local.phone ?? {};
+    return { way: this.driver().way, on: this.on, who, weak, trial: trial > Date.now() - 10 * MIN ? trial : null, tried: trial <= Date.now(), at: this.at, fail: this.fail };
   }
 
   /** 打开，或者断了以后重新接 */
@@ -122,6 +124,7 @@ export class Phone {
   }
   async run(look) {
     const was = this.fail;
+    const { weak } = this.local.phone;
     const asked = look;
     const before = JSON.stringify(this.local.phone);
     try {
@@ -144,7 +147,7 @@ export class Phone {
     this.looked = Date.now();
     this.running = null;
     if (JSON.stringify(this.local.phone) !== before) this.save();
-    if (was !== this.fail || asked) this.onChange();
+    if (was !== this.fail || weak !== this.local.phone?.weak || asked) this.onChange();
   }
 
   /** 手机上那些响铃时间，还是不是按现在的时区存的。不是的话，读回来的时间不作数，得全部重放 */
@@ -178,6 +181,8 @@ export class Phone {
     const p = this.local.phone;
     const { sameZone } = this;
     const zone = this.driver().zone?.();
+    const alarm = !!this.driver().alarms && this.alarm();
+    const restyle = !!p.alarm !== alarm; // 响法换了：还没到点的都跟着换
     const want = wanted(this.notes(), now);
     if (p.trial) {
       if (now < p.trial + 10 * MIN) want.set(`trial@${p.trial}`, { title: '手机响了，就说明连上了', note: '这一条过一会儿会自己消失。', due: p.trial });
@@ -187,21 +192,27 @@ export class Phone {
     const removes = [];
     for (const [key, w] of want) {
       const s = p.sent[key];
-      if (s ? !s.gone && (!sameZone || s.sig !== `${w.title}\n${w.note}`) : w.due > now - MIN) puts.push({ key, ref: s?.ref ?? null, ...w });
+      if (s ? !s.gone && (!sameZone || s.sig !== `${w.title}\n${w.note}` || (restyle && w.due > now)) : w.due > now - MIN) {
+        puts.push({ key, ref: s?.ref ?? null, ...w });
+        // 过了点的不碰，免得一设就响起来；放上去以后在手机上单独改过的，也不去改回来
+        if (w.due > now && (s ? restyle : alarm)) puts.at(-1).alarm = alarm;
+      }
     }
     for (const [key, s] of Object.entries(p.sent)) {
       if (want.has(key)) continue;
       if (s.gone) delete p.sent[key];
       else removes.push({ key, ref: s.ref });
     }
-    if (!puts.length && !removes.length) { if (!sameZone) p.zone = zone; return; }
+    const settle = () => { if (!sameZone) p.zone = zone; if (restyle) { p.alarm = alarm; if (!alarm) delete p.weak; } };
+    if (!puts.length && !removes.length) { settle(); return; }
     try {
-      await this.driver().push(puts, removes, (key, ref, at) => {
+      const rang = await this.driver().push(puts, removes, (key, ref, at) => {
         if (ref === null) { delete p.sent[key]; return; }
         const w = want.get(key);
         p.sent[key] = { ref, sig: `${w.title}\n${w.note}`, at: at ?? w.due };
       });
-      if (!sameZone) p.zone = zone;
+      settle();
+      if (rang === 'ok') delete p.weak; else if (rang && alarm) p.weak = rang;
     } catch (e) {
       if (e.code !== 'lost' || this.relaying) throw e;
       p.sent = {}; // 日历被删了：建一个新的，全部重新放

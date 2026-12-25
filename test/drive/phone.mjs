@@ -6,11 +6,11 @@ const MIN = 60e3; const H = 3600e3; const DAY = 24 * H;
 /** 假的“提醒事项” */
 function fakeReminders() {
   let k = 0;
-  const me = { way: 'reminders', every: 2 * MIN, items: new Map(), trouble: null, pulls: 0, asked: 0,
+  const me = { way: 'reminders', every: 2 * MIN, alarms: true, rang: 'ok', items: new Map(), trouble: null, pulls: 0, asked: 0,
     ok() { if (me.trouble) throw new PhoneError(me.trouble); },
     async connect() { me.asked++; await sleep(150); me.ok(); return { who: 'iCloud' }; },
     async pull() { me.pulls++; me.ok(); return [...me.items].map(([ref, x]) => ({ ref, ...x })); },
-    async push(put, remove, wrote) { me.ok(); for (const p of put) { const ref = p.ref ?? `r${++k}`; me.items.set(ref, { title: p.title, due: p.due, done: false }); wrote(p.key, ref, p.due); } for (const x of remove) { me.items.delete(x.ref); wrote(x.key, null); } } };
+    async push(put, remove, wrote) { me.ok(); for (const p of put) { const ref = p.ref ?? `r${++k}`; me.items.set(ref, { title: p.title, due: p.due, done: false, alarm: p.alarm ?? me.items.get(ref)?.alarm }); wrote(p.key, ref, p.due); } for (const x of remove) { me.items.delete(x.ref); wrote(x.key, null); } return put.some((p) => 'alarm' in p) ? me.rang : null; } };
   me.get = (title) => [...me.items.values()].find((x) => x.title === title);
   me.titles = () => [...me.items.values()].filter((x) => !x.done).map((x) => x.title).sort().join();
   return me;
@@ -43,7 +43,13 @@ export const run = guard(async (c) => {
   rem.trouble = 'access'; await press('到点时 iPhone 也响'); check('等人点“允许”时有说明', (await text()).includes('点“允许”'), await text()); await sleep(300);
   check('没允许：说清楚去哪打开，开关不假装开着', (await text()).includes('隐私与安全性') && (await isOn()) === 'false', await text()); await shot(list, 'mac-denied');
   rem.trouble = null; await press('到点时 iPhone 也响'); await synced(); check('允许了：开关打开，写了时间的都放上去', (await isOn()) === 'true' && rem.titles() === '寄合同', [await isOn(), rem.titles()]); await shot(list, 'mac-on');
-  await press('让手机响一下试试'); await synced(); check('试一下：说清楚几点会响', /手机 \d\d:\d\d 会响一下/.test(await text()) && rem.titles().includes('手机响了'), await text()); check('没响该看哪儿，逐条写明，也说清按哪里的时间', (await js(list, `[...document.querySelectorAll('#phone li')].map(l=>l.textContent.split('：')[0]).join()`)) === '没有“撕啦”列表,没弹出来,弹出来了，没声音,时间不对', await text()); await shot(list, 'mac-trial');
+  await press('让手机响一下试试'); await synced(); check('试一下：说清楚几点会响', /手机 \d\d:\d\d 会响一下/.test(await text()) && rem.titles().includes('手机响了'), await text()); check('没响该看哪儿，逐条写明，也说清按哪里的时间', (await js(list, `[...document.querySelectorAll('#phone li')].map(l=>l.textContent.split('：')[0]).join()`)) === '没有“撕啦”列表,没弹出来,弹出来了，没像闹钟那样响,时间不对', await text());
+  const ringing = () => js(list, `(()=>{const r=document.querySelector('#alarm');return r&&[r.querySelector('.switch').getAttribute('aria-checked'),r.querySelector('.bad')?.textContent??''].join('|')})()`);
+  const flipAlarm = async () => { await js(list, `document.querySelector('#alarm .switch').click()`); await synced(); };
+  check('默认像闹钟一样响，试响那条也是', (await ringing()) === 'true|' && [...rem.items.values()].filter((x) => x.due > Date.now()).every((x) => x.alarm === true), [await ringing(), [...rem.items.values()]]);
+  await flipAlarm(); check('关掉：手机上的改回只弹通知，说明也跟着换', (await ringing()) === 'false|' && [...rem.items.values()].filter((x) => x.due > Date.now()).every((x) => x.alarm === false) && (await text()).includes('弹出来了，没声音'), [await ringing(), [...rem.items.values()]]);
+  rem.rang = 'none'; await flipAlarm(); check('这台 Mac 设不了：照实说', (await ringing()).startsWith('true|这台 Mac 的系统设不了'), await ringing()); await js(list, `document.querySelector('#alarm').scrollIntoView({block:'end'})`); await sleep(200); await shot(list, 'mac-alarm-none');
+  await flipAlarm(); rem.rang = 'ok'; await flipAlarm(); check('能设了：不再说', (await ringing()) === 'true|', await ringing()); await shot(list, 'mac-alarm'); await shot(list, 'mac-trial');
   const b = add('回客户', { due: Date.now() + 30 * MIN }); await synced(); check('新写的马上放上去', rem.titles().includes('回客户'));
   await p.box('回客户', 300); await synced(); check('在纸上打勾，手机上就没有了', !rem.titles().includes('回客户'), rem.titles());
   c.undo(); await synced(); check('撤销，手机上又有了', rem.titles().includes('回客户'));

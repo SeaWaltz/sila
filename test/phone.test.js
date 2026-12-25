@@ -136,6 +136,38 @@ test('和“提醒事项”传话的小程序，跑在选定的时区里', async
   try { for (const z of ['Asia/Shanghai', 'America/New_York']) { setZone(z); const d = reminders(tool); expect(d.zone()).toBe(z); expect((await d.pull())[0].title).toBe(z); } } finally { setZone(null); rmSync(dir, { recursive: true }); }
 });
 
+// ── 像闹钟一样响 ──
+/** 手机上每一条标没标“紧急”，和放的时候一样：没提的不动 */
+function ringer(answer = () => 'ok') {
+  const d = phone.driver(); const { push } = d; const urgent = new Map(); const asked = []; const s = { on: true };
+  d.alarms = true; phone.alarm = () => s.on;
+  d.push = async (puts, removes, wrote) => {
+    await push(puts, removes, (key, ref, at) => { const p = puts.find((x) => x.key === key); if (p && 'alarm' in p) { urgent.set(p.title, p.alarm); asked.push(`${p.alarm ? '响' : '不响'}${p.title}`); } wrote(key, ref, at); });
+    return puts.some((p) => 'alarm' in p) ? answer() : null;
+  };
+  return { s, urgent, asked: () => asked.splice(0).join() };
+}
+test('放上去就标成响；改字、再同步都不去动它', async () => {
+  const r = ringer(); notes = [note()]; await phone.connect(); expect(r.asked()).toBe('响交房租'); expect(phone.view().weak).toBe(undefined);
+  await phone.sync(true); notes[0].text = '交房租和水电'; await phone.sync(false); expect(r.asked()).toBe('');
+  notes.push(note({ id: 'bbbbbb-1', text: '后来写的' })); await phone.sync(false); expect(r.asked()).toBe('响后来写的');
+});
+test('关掉、再打开：还没到点的跟着换，过了点的不碰', async () => {
+  const r = ringer(); notes = [note(), note({ id: 'bbbbbb-1', text: '晚的', due: at(24, 20) })]; await phone.connect(); r.asked(); clock = at(24, 16);
+  r.s.on = false; await phone.sync(false); expect(r.asked()).toBe('不响晚的'); notes.push(note({ id: 'cccccc-1', text: '新的', due: at(24, 21) })); await phone.sync(false); expect(r.asked()).toBe('');
+  r.s.on = true; await phone.sync(false); expect(r.asked()).toBe('响晚的,响新的'); expect(list.size).toBe(3);
+});
+test('从旧版更新上来：已经放上去、还没到点的，补标成响', async () => {
+  notes = [note(), note({ id: 'bbbbbb-1', text: '晚的', due: at(24, 20) })]; await phone.connect(); clock = at(24, 16); const r = ringer(); await phone.sync(true); expect(r.asked()).toBe('响晚的'); expect(moved).toEqual([]); expect(list.size).toBe(2);
+});
+test('设不了就照实说，提醒照样放；好了就不说了', async () => {
+  let answer = 'none'; const r = ringer(() => answer); notes = [note()]; await phone.connect(); expect(list.size).toBe(1); expect(phone.view().weak).toBe('none'); expect(phone.fail).toBe(null);
+  answer = 'ok'; notes.push(note({ id: 'bbbbbb-1', text: '别的' })); await phone.sync(false); expect(phone.view().weak).toBe(undefined);
+  answer = 'fail'; await phone.trial(); expect(phone.view().weak).toBe('fail'); r.s.on = false; answer = 'ok'; await phone.sync(false); expect(phone.view().weak).toBe(undefined);
+});
+test('试响那条也像闹钟一样响', async () => { const r = ringer(); await phone.connect(); await phone.trial(); expect(r.asked()).toStartWith('响手机响了'); });
+test('走日历的（Windows）不提这回事', async () => { notes = [note()]; phone.alarm = () => true; const d = phone.driver(); const { push } = d; let seen; d.push = (p, ...a) => { seen = p; return push(p, ...a); }; await phone.connect(); expect('alarm' in seen[0]).toBe(false); });
+
 // ── 日历 ──
 test('日历条目：时间、闹钟、特殊符号、长行折叠都对', () => {
   const ics = toICS({ uid: 'u', title: `买菜; 鸡蛋, 牛奶${'很长'.repeat(30)}`, note: '一\n二', due: Date.UTC(2026, 11, 24, 7) }, 0);
