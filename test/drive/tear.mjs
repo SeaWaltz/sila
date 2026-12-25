@@ -1,0 +1,55 @@
+import { guard, sleep, js, key, check, begin, until } from './help.mjs';
+export const run = guard(async (c) => {
+  const p = await begin(c, ['一', '二', '三', '四', '五', '六', '七']); const { sheet, stage } = p; const done = async () => (await p.done()).join('');
+  const box = async (...ts) => { for (const t of ts) await p.box(t, 60); await sleep(1100); };
+  const torn = () => [...c.store.notes.values()].filter((n) => n.status === 'torn');
+  await box('一', '二', '三'); await until(async () => (await done()) === '三二一', 4000, '三件都勾上');
+  await p.pull(0.8, 0.7, 8, 24, 200); await p.idle();
+  check('扯一点就松手：弹回去，什么都没少', (await done()) === '三二一' && !(await js(sheet, `!!document.querySelector('.lifted,.posing')`)), [await done(), torn().length]);
+  for (const [what, sel] of [['时间', '.when'], ['框', '.box'], ['“撕掉”两个字', '#rip']]) { // 按在哪儿都能扯，扯一点弹回去就好
+    const [x, y] = await js(sheet, `(()=>{const r=document.querySelector('#done ${sel}').getBoundingClientRect();return [r.left+r.width/2,r.top+r.height/2]})()`);
+    p.m.move(x, y); await sleep(40); p.m.down(x, y); for (let k = 1; k <= 8; k++) { p.m.move(x, y + 3 * k, true); await sleep(16); } const on = !!c.tearState()?.busy; await sleep(120); p.m.up(x, y + 24); await until(() => !c.tearState()?.busy, 3000, '弹回去'); await sleep(200);
+    check(`按在${what}上也能扯，松手不算点它`, on && (await done()) === '三二一' && torn().length === 0, [on, await done(), torn().length]);
+  }
+  const tall = sheet.getBounds().height;
+  await js(stage, `(()=>{const f=AudioBufferSourceNode.prototype.start;window.__heard=[];AudioBufferSourceNode.prototype.start=function(at,...a){window.__heard.push([this.context.state,this.loop,at-this.context.currentTime]);return f.call(this,at,...a)};return 0})()`);
+  await p.pull(0.8, 0.7, -50, 190, 350); await p.idle();
+  const heard = await js(stage, 'window.__heard'); const pops = heard.filter((h) => !h[1]);
+  check('撕的时候有声音：底子两层，每崩一格一粒脆响，都不晚', heard.length - pops.length === 2 && pops.length >= 20 && pops.every((h) => h[0] === 'running' && h[2] > -0.005 && h[2] < 0.05), [heard.length, pops.length, heard.slice(0, 4)]);
+  check('往下一扯：办完的整片撕掉，没办的一件不动', (await done()) === '' && (await p.lines()).length === 4 && torn().length === 3, [await done(), await p.lines()]);
+  check('一起撕的记作同一片', new Set(torn().map((n) => n.batch)).size === 1 && !!torn()[0].batch);
+  check('纸变短了，窗口跟着变短', sheet.getBounds().height < tall - 60, [tall, sheet.getBounds().height]);
+  check('撕完舞台就收走', !stage.isVisible());
+  const kept = () => js(sheet, `document.querySelector('#under').hidden?'':document.querySelector('#tab').innerText.trim()`);
+  check('撕掉的收在纸底下，露一截边，写着几件', (await kept()) === '撕掉的 3 件', await kept());
+  await js(sheet, `document.querySelector('#undo').click()`); await sleep(400);
+  check('都粘回来了，底下那截边就没了', (await kept()) === '', await kept());
+  check('粘回来：一下子整片都回来，还是打着勾的，带胶带', (await done()) === '三二一' && (await js(sheet, `document.querySelector('#done').classList.contains('taped')`)) && torn().length === 0, await done());
+  await p.pull(0.95, 0.9, -210, 60, 80); await p.idle();
+  check('飞快一甩也算数，捏在边上也能扯', (await done()) === '' && torn().length === 3, await done());
+  await box('四'); await js(sheet, `document.querySelector('#rip').click()`); await sleep(300); await p.idle();
+  check('点“撕掉”：自己撕', (await done()) === '' && torn().length === 4 && new Set(torn().map((n) => n.batch)).size === 2);
+  await js(sheet, `document.activeElement.blur()`); await key(sheet, 'z', [process.platform === 'darwin' ? 'cmd' : 'ctrl']); await sleep(400);
+  check('撤销键：先粘回刚撕的那片', (await done()) === '四', await done());
+  await p.box('五', 60); await js(sheet, `document.querySelector('#rip').click()`); await sleep(300); await p.idle();
+  check('刚打勾、还没沉下去就撕：一起带走', (await p.lines()).map((l) => l[0]).join('') === '六七' && p.find('五').status === 'torn' && p.find('五').batch === p.find('四').batch, await p.lines());
+  c.openList('torn'); const list = () => c.windows().list; await until(() => list()?.isVisible(), 6000, '撕掉的'); await sleep(500);
+  const pieces = () => js(list(), `[...document.querySelectorAll('.strip')].map(s=>[...s.querySelectorAll('.ink')].map(x=>x.textContent).join(''))`);
+  check('“撕掉的”里，一起撕的在同一片上', (await pieces()).join('|') === '五四|三二一', await pieces());
+  const press = async (win, label, i = 0) => { await js(win, `[...document.querySelectorAll('button')].filter(b=>b.textContent==='${label}')[${i}].click()`); await sleep(450); };
+  await press(list(), '整片粘回来', 1); check('旧的那片也能整片粘回去', (await done()) === '三二一' && (await pieces()).join() === '五四', [await done(), await pieces()]);
+  await press(list(), '还没办完', 0); check('只挑一件说没办完：只有它回来', p.find('五').status === 'desk' && (await pieces()).join() === '四' && (await p.lines()).length === 3, await p.lines());
+  await press(list(), '扔掉'); check('扔掉：这片彻底没了', !p.find('四') && (await pieces()).length === 0);
+  await p.pull(0.6, 0.6, 120, 120, 250); await p.idle(); await p.box('六'); await js(sheet, `document.querySelector('#rip').click()`); await sleep(300); await p.idle(); c.CALLS.drop(null, p.find('七').id); await sleep(300);
+  await js(sheet, `document.querySelector('#tab').click()`); await sleep(450);
+  const bits = () => js(sheet, `[...document.querySelectorAll('.scrap')].map(s=>[...s.querySelectorAll('.txt')].map(x=>x.innerText).join(''))`);
+  check('点那截边：当场抽出来，一起撕的在一片上，新的在前', (await bits()).join('|') === '七|六|三二一', await bits());
+  await p.box('二', 400); check('在抽出来的上面取消一个勾：只有它回到没办的里', p.find('二').status === 'desk' && (await bits()).join('|') === '七|六|三一', [await bits(), await p.lines()]);
+  await press(sheet, '整片粘回来', 2); check('当场整片粘回来', (await done()) === '三一' && (await bits()).join('|') === '七|六', [await done(), await bits()]);
+  await press(sheet, '拿回来'); check('不要了的也能当场拿回来', p.find('七').status === 'desk' && (await bits()).join('|') === '六', await bits());
+  await js(sheet, `document.querySelector('#rip').click()`); await sleep(300); await p.idle(); check('抽着的时候再撕：先塞回去，再收进新的一片', (await kept()) === '撕掉的 3 件' && !(await js(sheet, `!!document.querySelector('.scrap')`)), await kept());
+  const b = sheet.getBounds(); p.m.move(200, 40); p.m.down(200, 40);
+  for (const d of [30, 80]) { sheet.webContents.sendInputEvent({ type: 'mouseMove', x: 200, y: 40, globalX: b.x + 200 - d, globalY: b.y + 40 + d, button: 'left', modifiers: ['leftButtonDown'] }); await sleep(30); }
+  p.m.up(200, 40); await sleep(150); const a = sheet.getBounds();
+  check('按住最上面能拖走，大小不变，位置记住', a.x === b.x - 80 && a.y === b.y + 80 && a.width === b.width && a.height === b.height && c.store.local.sheet.at.x === a.x, [b, a]);
+});

@@ -1,0 +1,22 @@
+<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="default-src 'self'; img-src 'self' data:; style-src 'self' 'unsafe-inline'; connect-src 'none'; object-src 'none'; base-uri 'none'"><title>撕啦</title><link rel="stylesheet" href="base.css"><link rel="stylesheet" href="sheet.css"></head>
+<body><main id="lift"><div id="sheet">
+<div id="top" class="grain">
+<header><span id="day"></span><span id="left"></span><button id="more" aria-label="更多" title="更多"><svg viewBox="0 0 20 20"><circle cx="4.5" cy="10" r="1.3"/><circle cx="10" cy="10" r="1.3"/><circle cx="15.5" cy="10" r="1.3"/></svg></button></header>
+<div id="tip" role="status" hidden><p></p><div class="acts"></div></div>
+<section id="rows" aria-label="没办的"></section>
+<div class="row" id="new"><span class="box"><svg viewBox="0 0 24 24"><rect x="3.5" y="4.5" width="16" height="16" rx="2.5"/></svg></span><div class="txt" id="write" contenteditable="plaintext-only" role="textbox" aria-label="写下一件事，按回车" data-hint="写下一件事"></div><span class="when" id="heard"></span><button id="undo" hidden>整片粘回来</button></div>
+</div>
+<div id="foot" class="grain"></div>
+<section id="done" aria-label="办完的" hidden>
+<div class="bg grain"></div>
+<div class="head"><span id="count"></span><button id="rip">撕掉</button></div>
+<div id="items"></div>
+<button id="rest" hidden></button>
+<i class="curl"></i>
+</section>
+</div>
+<aside id="under" aria-label="撕掉的" hidden>
+<div id="pull" hidden><div id="scraps"></div><button id="whole">看全部、搜索</button></div>
+<button id="tab" class="grain" aria-expanded="false"><span id="kept"></span><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M4 6.2l4 4 4-4"/></svg></button>
+</aside>
+</main><script type="module" src="sheet.js"></script></body></html>

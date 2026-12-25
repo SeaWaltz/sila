@@ -1,0 +1,17 @@
+<!doctype html><meta charset="utf-8"><style>*{margin:0}body{width:1024px;height:1024px;background:transparent;overflow:hidden}</style>
+<svg viewBox="0 0 1024 1024" width="1024" height="1024"><defs>
+<filter id="s" x="-20%" y="-20%" width="140%" height="150%"><feDropShadow dx="0" dy="4" stdDeviation="4" flood-color="#14181c" flood-opacity=".25"/><feDropShadow dx="0" dy="20" stdDeviation="22" flood-color="#14181c" flood-opacity=".28"/></filter>
+<linearGradient id="y" x1="0" y1="0" x2="1" y2="0"><stop offset="0" stop-color="#ffd93b"/><stop offset=".5" stop-color="#ffe768"/><stop offset=".72" stop-color="#f6cb2c"/><stop offset="1" stop-color="#ffe45e"/></linearGradient>
+</defs><g id="art"></g></svg>
+<script type="module">
+import { tearEdge } from '../src/shared/tearpath.js';
+const X=150,W=664,line=(seed,y,amp=9,w=W,x=X)=>tearEdge(seed,w,13,amp).map(([a,b])=>`${(x+a).toFixed(1)} ${(y+b).toFixed(1)}`);
+const poly=(t,b)=>`M${t.join('L')}L${[...b].reverse().join('L')}Z`;
+const bar=(x,y,w)=>`<rect x="${x}" y="${y}" width="${w}" height="38" rx="6" fill="#2a2d30"/>`;
+const dash=y=>`<path d="M${X} ${y}H${X+W}" stroke="#b9bcbe" stroke-width="7" stroke-dasharray="20 20"/>`;
+const up=`M${X} 118Q${X} 96 ${X+22} 96H${X+W-22}Q${X+W} 96 ${X+W} 118V${line(3,398).at(-1).split(' ')[1]}L${line(3,398).reverse().join('L')}Z`;
+art.innerHTML=`<g filter="url(#s)"><path d="${up}" fill="#fdfdfb"/></g>${dash(248)}${bar(X+70,156,330)}${bar(X+70,305,430)}
+<g filter="url(#s)"><path d="${poly(line(8,590),line(12,908,13))}" fill="#fdfdfb"/></g>${dash(752)}${bar(X+70,655,380)}${bar(X+70,808,240)}
+<g transform="translate(96 -14) rotate(-9 ${X} 494)" filter="url(#s)"><path d="${poly(line(21,414),line(33,574))}" fill="#fff"/><path d="${poly(line(21,421),line(33,567))}" fill="url(#y)"/>${bar(X+70,475,300)}</g>`;
+document.title='ok';
+</script>

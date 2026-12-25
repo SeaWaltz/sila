@@ -1,0 +1,12 @@
+/* 纸色：正面、背面、撕开露出的纸芯、墨、浅墨、荧光笔、齿孔、红字、打勾用的蓝圆珠笔 */
+[data-paper='white'] { --paper: #fbfbf9; --back: #f1f1ee; --fiber: #ffffff; --ink: #202224; --soft: #6b6f73; --mark: #ffe45e; --hole: rgb(32 34 36 / 0.26); --hot: #b3261e; --pen: #2348c4; }
+[data-paper='cream'] { --paper: #fbf1d3; --back: #f3e6bf; --fiber: #fffdf4; --ink: #2b2517; --soft: #75694a; --mark: #ffc94d; --hole: rgb(70 54 14 / 0.3); --hot: #a4300f; --pen: #2b469f; }
+[data-paper='blue'] { --paper: #e3edf6; --back: #d3e0ec; --fiber: #fbfdff; --ink: #1a2733; --soft: #566777; --mark: #ffe45e; --hole: rgb(20 44 66 / 0.28); --hot: #b3261e; --pen: #1d45b4; }
+[data-paper='dark'] { --paper: #2c2e31; --back: #37393d; --fiber: #7f8286; --ink: #eceded; --soft: #a2a6aa; --mark: #6b5a10; --hole: rgb(0 0 0 / 0.5); --hot: #ffb4a8; --pen: #9db8ff; }
+* { box-sizing: border-box; margin: 0; }
+html, body { height: 100%; }
+body { font: 16px/24px 'PingFang SC', 'Microsoft YaHei UI', 'Microsoft YaHei', system-ui, sans-serif; color: var(--ink); user-select: none; -webkit-user-select: none; cursor: default; }
+button { font: inherit; color: inherit; background: none; border: 0; padding: 0; cursor: pointer; }
+[hidden] { display: none !important; }
+:focus-visible { outline: 2px solid var(--ink); outline-offset: 1px; border-radius: 2px; }
+.grain { background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='220' height='220'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='.9 .6' numOctaves='4' seed='8' stitchTiles='stitch'/%3E%3CfeColorMatrix values='0 0 0 0 .3 0 0 0 0 .28 0 0 0 0 .24 0 0 0 .13 -.035'/%3E%3C/filter%3E%3Crect width='220' height='220' filter='url(%23n)'/%3E%3C/svg%3E"); }

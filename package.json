@@ -1,0 +1,102 @@
+{
+  "name": "sila",
+  "productName": "撕啦",
+  "version": "3.9.0",
+  "description": "一张纸，办完打勾，攒几件一把撕掉，收在纸底下",
+  "author": "Asea",
+  "license": "GPL-3.0-only",
+  "homepage": "https://github.com/SeaWaltz/sila",
+  "private": true,
+  "main": "src/main/main.js",
+  "devDependencies": {
+    "electron": "45.8.2",
+    "electron-builder": "26.18.0"
+  },
+  "type": "module",
+  "scripts": {
+    "start": "electron .",
+    "test": "test/drive/all.sh",
+    "dist:mac": "native/build.sh && electron-builder --mac",
+    "dist:win": "electron-builder --win"
+  },
+  "build": {
+    "appId": "app.sila.notes",
+    "productName": "撕啦",
+    "electronVersion": "45.8.2",
+    "directories": {
+      "output": "dist",
+      "buildResources": "build"
+    },
+    "files": [
+      "src/**/*",
+      "package.json",
+      "LICENSE",
+      "NOTICE.md"
+    ],
+    "npmRebuild": false,
+    "electronLanguages": [
+      "zh_CN",
+      "en"
+    ],
+    "mac": {
+      "category": "public.app-category.productivity",
+      "icon": "build/icon.png",
+      "identity": "-",
+      "hardenedRuntime": false,
+      "gatekeeperAssess": false,
+      "target": [
+        {
+          "target": "dmg",
+          "arch": [
+            "arm64",
+            "x64"
+          ]
+        }
+      ],
+      "artifactName": "Sila-${version}-mac-${arch}.${ext}",
+      "extendInfo": {
+        "CFBundleDevelopmentRegion": "zh_CN",
+        "NSRemindersUsageDescription": "把写了时间的事放进“提醒事项”，到点 iPhone 也会响。",
+        "NSRemindersFullAccessUsageDescription": "把写了时间的事放进“提醒事项”，到点 iPhone 也会响；在手机上打勾，这边也会勾掉。"
+      },
+      "extraFiles": [
+        {
+          "from": "build/sila-reminders",
+          "to": "MacOS/sila-reminders"
+        }
+      ]
+    },
+    "dmg": {
+      "title": "撕啦"
+    },
+    "win": {
+      "icon": "build/icon.ico",
+      "executableName": "Sila",
+      "target": [
+        {
+          "target": "nsis",
+          "arch": [
+            "x64"
+          ]
+        },
+        {
+          "target": "zip",
+          "arch": [
+            "x64"
+          ]
+        }
+      ],
+      "artifactName": "Sila-${version}-win-${arch}.${ext}"
+    },
+    "nsis": {
+      "oneClick": true,
+      "perMachine": false,
+      "artifactName": "Sila-${version}-win-setup.${ext}",
+      "shortcutName": "撕啦",
+      "deleteAppDataOnUninstall": false
+    },
+    "toolsets": {
+      "nsis": "1.2.1"
+    }
+  }
+}

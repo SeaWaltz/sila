@@ -1,0 +1,143 @@
+html, body { overflow: hidden; background: transparent; }
+#lift { position: absolute; left: 20px; top: 20px; width: 264px; font-size: 14px; line-height: 20px; display: flex; flex-direction: column; max-height: calc(var(--tall, 800px) - 26px); /* 窗口顶不到菜单栏上面去，纸外那圈边也要算进来 */ filter: drop-shadow(0 1px 1px rgb(20 24 28 / 0.18)) drop-shadow(0 7px 12px rgb(20 24 28 / 0.2)); }
+#sheet { display: flex; flex-direction: column; flex: 0 1 auto; min-height: 0; }
+#top { position: relative; display: flex; flex-direction: column; flex: 0 1 auto; min-height: 0; border-radius: 2px 2px 0 0; }
+#top, #foot, .bg { background-color: var(--paper); }
+#foot { flex: none; height: 14px; clip-path: var(--deckle); }
+
+header { flex: none; display: flex; align-items: center; height: 30px; padding: 0 5px 0 12px; font-size: 12px; color: var(--soft); touch-action: none; }
+#day { min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+#left { flex: none; margin-left: auto; padding-left: 10px; font-variant-numeric: tabular-nums; }
+#more { flex: none; margin-left: 2px; width: 24px; height: 24px; display: grid; place-items: center; border-radius: 4px; }
+#more svg { width: 16px; fill: currentColor; }
+#more:hover { color: var(--ink); background: color-mix(in srgb, var(--ink) 8%, transparent); }
+
+/* 纸顶上的一句话 */
+#tip { flex: none; padding: 7px 6px 5px 12px; font-size: 12.5px; line-height: 18px; background: color-mix(in srgb, var(--mark) 42%, transparent); }
+#tip p { margin: 0; padding-right: 6px; text-wrap: balance; }
+#tip .acts { display: flex; justify-content: flex-end; gap: 2px; margin-top: 2px; }
+#tip button, .ask button { height: 24px; padding: 0 6px; border-radius: 4px; font-size: 12.5px; color: var(--ink); }
+#tip button:first-child { font-weight: 600; }
+#tip button:hover, .ask button:hover { background: var(--ink); color: var(--paper); }
+.ask { flex: none; display: flex; margin: 5px -6px 0 4px; }
+.row:has(.ask) .when { display: none; }
+
+/* 一行一件 */
+#rows { position: relative; flex: 0 1 auto; min-height: 0; overflow-y: auto; scrollbar-width: none; }
+#rows::-webkit-scrollbar { display: none; }
+.row { position: relative; display: flex; flex-wrap: wrap; align-items: flex-start; padding: 0 12px 0 0; }
+#rows .row { touch-action: none; }
+#rows .row + .row::before, #new::before { content: ''; position: absolute; left: 34px; right: 12px; top: 0; height: 1px; background: color-mix(in srgb, var(--ink) 9%, transparent); }
+.box { flex: none; width: 34px; height: 34px; display: grid; place-items: center; }
+.box:focus-visible { outline-offset: -5px; border-radius: 8px; }
+.box svg { width: 18px; height: 18px; fill: none; stroke-width: 1.5; overflow: visible; }
+.box rect { stroke: color-mix(in srgb, var(--ink) 52%, transparent); transition: stroke 0.12s; }
+.box path { stroke: var(--pen); stroke-width: 2.6; stroke-linecap: round; stroke-linejoin: round; stroke-dasharray: 26; stroke-dashoffset: 26; }
+button.box:hover rect { stroke: var(--pen); }
+.ticked .box path { stroke-dashoffset: 0; transition: stroke-dashoffset 0.17s ease-out; }
+.txt { flex: 1; min-width: 0; padding: 7px 0; white-space: pre-wrap; overflow-wrap: anywhere; outline: 0; }
+.txt[contenteditable] { cursor: text; user-select: text; -webkit-user-select: text; caret-color: var(--ink); }
+.txt::selection { background: color-mix(in srgb, var(--mark) 75%, transparent); }
+.txt:not([contenteditable]) { text-wrap: pretty; } /* 别让最后一行只剩一个字 */
+.ink { background: linear-gradient(var(--pen) 0 0) 0 54% / 0 1.5px no-repeat; }
+.ticked .ink { background-size: 100% 1.5px; transition: background-size 0.26s 0.12s ease-in-out; }
+.ticked .txt { color: var(--soft); transition: color 0.2s 0.2s; }
+.when { flex: none; margin-left: 8px; font-size: 12px; line-height: 34px; color: var(--soft); font-variant-numeric: tabular-nums; white-space: nowrap; }
+button.when { line-height: 22px; margin: 6px -5px 0 4px; padding: 0 5px; border-radius: 4px; }
+button.when:enabled:hover { color: var(--ink); background: color-mix(in srgb, var(--ink) 8%, transparent); }
+button.when:disabled { cursor: inherit; pointer-events: none; } /* 按在时间上也能扯 */
+button.when.none { opacity: 0; }
+.row:hover .when.none, .when.none:focus-visible { opacity: 1; }
+.when svg { display: block; width: 15px; height: 22px; fill: none; stroke: currentColor; stroke-width: 1.5; stroke-linecap: round; }
+.when.late { color: var(--hot); }
+
+/* 按住拖，换个先后 */
+.sorting, .sorting * { cursor: grabbing !important; }
+.sorting #rows .row { transition: transform 0.16s ease-out; }
+.sorting #rows .row.held { z-index: 2; transition: none; background: var(--paper); box-shadow: 0 0 0 0.5px rgb(20 24 28 / 0.16), 0 5px 12px rgb(20 24 28 / 0.2); }
+.sorting #rows .row::before { opacity: 0; }
+
+/* 到点了 */
+.now .ink { background: linear-gradient(var(--mark) 0 0) 0 60% / 100% 74% no-repeat; padding: 0 3px; margin: 0 -3px; border-radius: 3px 5px 4px 6px; animation: sweep 0.5s ease-out; }
+@keyframes sweep { from { background-size: 0 74%; } }
+.chips { flex-basis: 100%; display: flex; flex-wrap: wrap; gap: 4px; margin-right: -8px; padding: 0 0 9px 34px; }
+.chips button, .chips input { height: 25px; padding: 0 5px; font-size: 12px; line-height: 23px; border: 1px solid color-mix(in srgb, var(--ink) 26%, transparent); border-radius: 4px; background: none; color: inherit; font-family: inherit; }
+.chips button:hover { background: var(--ink); color: var(--paper); border-color: var(--ink); }
+.chips input { width: 162px; color-scheme: light; }
+[data-paper='dark'] .chips input { color-scheme: dark; }
+
+#new { flex: none; cursor: text; }
+#new .box rect { stroke-dasharray: 2.5 2.8; stroke: color-mix(in srgb, var(--ink) 34%, transparent); }
+#write:empty::before { content: attr(data-hint); color: var(--soft); }
+#undo { font-size: 12.5px; line-height: 34px; margin-left: 8px; text-decoration: underline 1px; text-underline-offset: 4px; }
+
+/* 办完的那半截：一道齿孔连着上面，整片能扯下来 */
+#done { position: relative; flex: none; margin-top: -14px; padding-bottom: 11px; cursor: grab; touch-action: none; }
+#done:active { cursor: grabbing; }
+.bg { position: absolute; inset: 0; clip-path: var(--torn); }
+.bg::before { content: ''; position: absolute; left: 0; right: 0; top: 0; height: 2px; background: repeating-linear-gradient(90deg, var(--hole) 0 4px, transparent 4px 9px); }
+.head { position: relative; display: flex; align-items: center; height: 29px; padding: 2px 6px 0 12px; font-size: 12px; color: var(--soft); }
+#rip { margin-left: auto; height: 22px; padding: 0 6px; border-radius: 4px; color: var(--ink); font-size: 12.5px; }
+#rip:hover { background: var(--ink); color: var(--paper); }
+#items { position: relative; }
+#items.all { max-height: calc(var(--tall, 800px) * 0.4); overflow-y: auto; scrollbar-width: none; }
+#items .row { font-size: 12.5px; line-height: 18px; }
+#items .box { height: 25px; }
+#items .box svg { width: 15px; height: 15px; }
+#items .box rect { stroke: color-mix(in srgb, var(--ink) 34%, transparent); }
+#items .txt { padding: 3.5px 0; }
+#items .when { margin-top: 1.5px; margin-right: 0; padding: 0; font-size: 11.5px; }
+#rest { position: relative; margin: 0 0 0 34px; font-size: 12px; line-height: 22px; color: var(--soft); text-decoration: underline 1px; text-underline-offset: 4px; }
+#rest:hover { color: var(--ink); }
+/* 鼠标移上去，纸角折起来一点：这里能扯 */
+#done:hover .bg { clip-path: var(--folded); }
+.curl { position: absolute; right: 0; bottom: 5px; width: 15px; height: 15px; opacity: 0; pointer-events: none; filter: drop-shadow(-1px -1px 1px rgb(20 24 28 / 0.22)); }
+.curl::after { content: ''; position: absolute; inset: 0; background: linear-gradient(135deg, var(--fiber), color-mix(in srgb, var(--back) 90%, #000) 50%); clip-path: polygon(0 0, 100% 0, 0 100%); }
+#done:hover .curl { opacity: 1; }
+#done.posing .bg { clip-path: var(--torn); }
+#done.posing .curl { opacity: 0; }
+#done.lifted { visibility: hidden; }
+/* 粘回来的，齿孔上留着两截胶带 */
+.taped .head::before, .taped .head::after { content: ''; position: absolute; top: -8px; width: 42px; height: 15px; z-index: 1; pointer-events: none; background: rgb(250 244 208 / 0.72); box-shadow: 0 0 0 0.5px rgb(110 100 60 / 0.3), 0 1px 1px rgb(0 0 0 / 0.08); clip-path: polygon(0 0, 100% 0, 97% 17%, 100% 33%, 97% 50%, 100% 67%, 97% 83%, 100% 100%, 0 100%, 3% 83%, 0 67%, 3% 50%, 0 33%, 3% 17%); }
+.taped .head::before { left: 50px; transform: rotate(-3deg); }
+.taped .head::after { right: 62px; transform: rotate(2deg); }
+.posing .head::before, .posing .head::after { display: none; }
+
+/* 撕掉的塞在纸底下，露一截边；点它就抽出来 */
+#under { position: relative; z-index: -1; flex: none; margin: -20px 5px 0; }
+.lifting #under { transform: translateY(var(--up)); transition: transform 0.16s ease-out; }
+#tab { position: relative; display: flex; align-items: center; width: 100%; height: 41px; padding: 13px 9px 0 8px; font-size: 11.5px; line-height: 16px; color: var(--soft); background-color: var(--back); clip-path: var(--torn); }
+#tab::before { content: ''; position: absolute; inset: 0; pointer-events: none; background: linear-gradient(rgb(20 24 28 / 0.2) 14px, transparent 27px); }
+#tab:hover { color: var(--ink); }
+#tab:focus-visible { outline-offset: -4px; }
+#tab svg { margin-left: auto; width: 13px; height: 13px; fill: none; stroke: currentColor; stroke-width: 1.6; stroke-linecap: round; stroke-linejoin: round; transition: transform 0.18s; }
+[aria-expanded='true'] svg { transform: rotate(180deg); }
+.pulled #tab { height: 30px; padding-top: 0; padding-bottom: 5px; }
+.pulled #tab svg { margin-left: 5px; }
+.pulled #tab::before { display: none; }
+#pull { padding-top: 20px; }
+#scraps { max-height: calc(var(--tall, 800px) * 0.42); overflow-y: auto; scrollbar-width: none; padding-top: 6px; }
+#scraps::-webkit-scrollbar { display: none; }
+.scrap { padding: 4px 0 6px; margin-bottom: 5px; background-color: var(--paper); clip-path: var(--bit); }
+.scrap .head { height: 26px; padding: 0 6px 0 9px; }
+.scrap .head button { margin-left: auto; height: 22px; padding: 0 6px; border-radius: 4px; color: var(--ink); font-size: 12px; }
+.scrap .head button:hover { background: var(--ink); color: var(--paper); }
+.scrap .row { font-size: 12.5px; line-height: 18px; }
+.scrap .box { width: 29px; height: 25px; }
+.scrap .box svg { width: 15px; height: 15px; }
+.scrap .txt { padding: 3.5px 0; }
+.scrap .plain { padding-left: 9px; }
+.scrap .over { margin: 0 0 2px 29px; font-size: 12px; line-height: 22px; color: var(--soft); }
+#whole { position: absolute; z-index: 1; right: 0; bottom: 6px; height: 22px; margin: 0 3px; padding: 0 6px; font-size: 12px; border-radius: 4px; color: var(--ink); }
+#whole:hover { background: var(--ink); color: var(--paper); }
+
+/* 下半截还在往上挪的那一瞬，垫住中间的缝 */
+#top.moving::after { content: ''; position: absolute; left: 0; right: 0; top: 100%; height: var(--gap, 0); background: var(--paper); }
+
+/* 不用的时候收成一条：下一件事，和还剩几件 */
+.peek #tip, .peek #rows, .peek #new, .peek #done, .peek #under, .peek #more { display: none; }
+.peek #day { color: var(--ink); font-size: 13px; }
+.peek header { padding-right: 12px; }
+.peek.alarm #day { padding: 0 3px; margin-left: -3px; border-radius: 3px 5px 4px 6px; background: var(--mark); }
+
+@media (prefers-reduced-motion: reduce) { *, *::before, *::after { animation: none !important; transition: none !important; } }
