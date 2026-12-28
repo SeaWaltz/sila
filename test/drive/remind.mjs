@@ -1,4 +1,4 @@
-import { guard, sleep, js, type, key, check, begin } from './help.mjs';
+import { guard, sleep, js, type, key, check, begin, until } from './help.mjs';
 const H = 3600e3; const MIN = 60e3;
 export const run = guard(async (c) => {
   const p = await begin(c, ['垫底的']); const { sheet } = p;
@@ -6,8 +6,8 @@ export const run = guard(async (c) => {
   await p.write('10分钟后关火'); const id = p.find('10分钟后关火').id; const get = () => c.store.notes.get(id);
   check('写的时候就认出时间', Math.abs(get().due - real() - 10 * MIN) < 5000);
   let rings = 0; const send = sheet.webContents.send.bind(sheet.webContents); sheet.webContents.send = (ch, ...a) => { if (ch === 'sila:ring') rings++; send(ch, ...a); };
-  sheet.hide(); skip = 11 * MIN; c.checkDue(); await sleep(400);
-  check('到点：收起来了也会自己出来，排到最上面，划上荧光笔', sheet.isVisible() && get().ringing && (await js(sheet, `!!document.querySelector('#rows .row:first-child.now .ink')`)) && rings === 1);
+  sheet.hide(); skip = 11 * MIN; c.checkDue(); const lit = () => js(sheet, `!!document.querySelector('#rows .row:first-child.now .ink')`); await until(lit, 3000, '划上荧光笔').catch(() => {}); await sleep(100);
+  check('到点：收起来了也会自己出来，排到最上面，划上荧光笔', sheet.isVisible() && get().ringing && (await lit()) && rings === 1, [sheet.isVisible(), get().ringing, await lit(), rings]);
   check('给出四个选择', (await js(sheet, `[...document.querySelectorAll('.chips button')].map(b=>b.textContent).join()`)) === '知道了,10 分钟后,1 小时后,明早');
   c.checkDue(); skip += 11 * MIN; c.checkDue(); check('没理它，10 分钟后再晃一次', rings === 2, rings);
   for (let i = 0; i < 9; i++) { skip += 11 * MIN; c.checkDue(); } check('最多再晃 6 次', rings === 7, rings);
@@ -23,7 +23,7 @@ export const run = guard(async (c) => {
   check('之后改别的字，不会又冒出提醒', get().text.endsWith('开窗') && get().due === null, get());
   await p.write('明天下午三点开会'); const m = p.find('明天下午三点开会'); const due = m.due; const row = async () => (await p.lines()).findIndex((l) => l.startsWith('开会'));
   await p.click(await row(), 0.2); await type(sheet, '带合同'); await key(sheet, 'Return'); await sleep(200); check('改别的字，时间不动', m.due === due && m.text.endsWith('带合同'));
-  await p.click(await row(), 0.9); check('点右边的时间：弹出选择', await js(sheet, `!!document.querySelector('.chips input')`));
+  await p.click(await row(), 0.9); check('点右边的时间：弹出选择', (await js(sheet, `[...document.querySelectorAll('.chips button')].map((b)=>b.textContent).join()`)).includes('明早 9 点,挑日子,不提醒'));
   await p.chip('1 小时后'); check('手动定时间', Math.abs(m.due - real() - H) < 5000 && m.dueMode === 'manual', m);
   await js(sheet, `(()=>{const r=document.querySelector('[data-id="${m.id}"] .when');r.focus();r.click()})()`); await sleep(100); await p.chip('不提醒'); check('不提醒：真的关了', m.due === null && m.dueMode === 'off');
 });

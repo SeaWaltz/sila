@@ -34,14 +34,16 @@ export function wanted(notes, now) {
     if (!title) continue;
     const dues = [n.due];
     if (n.repeat) {
-      const every = n.repeat.kind === 'every'; // “每 2 小时”从上一次往后数，别的看日历
-      for (let t = every ? n.due : Math.max(n.due, now); dues.length < (every ? 3 : 7);) {
+      const every = n.repeat.kind === 'every' && !n.repeat.span; // “每 2 小时”从上一次往后数，别的看日历
+      const many = every ? 3 : Math.min(14, 7 * (1 + (n.repeat.more?.length ?? 0))); // 一天两次的排十四次，照样管一周
+      for (let t = every ? n.due : Math.max(n.due, now); dues.length < many;) {
         t = nextOccurrence(n.repeat, t);
         if (!t || t > now + AHEAD) break;
         dues.push(t);
       }
     }
-    for (const due of dues) out.set(`${n.id}@${due}`, { title: title.slice(0, 200), note: rest.join('\n').slice(0, 2000), due });
+    const note = [...rest, ...(n.steps ?? []).map((s) => `${s.done ? '☑' : '□'} ${s.text}`)].join('\n').slice(0, 2000);
+    for (const due of dues) out.set(`${n.id}@${due}`, { title: title.slice(0, 200), note, due });
   }
   return out;
 }

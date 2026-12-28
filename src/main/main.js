@@ -9,7 +9,12 @@ import { Phone } from './phone.js';
 import { reminders } from './reminders.js';
 import { icloud } from './icloud.js';
 import { PAGE, Updater } from './update.js';
-import { formatDue, nextOccurrence, dayDiff, dayAt, dayKey, hourOf, rezone, setZone, zoneId } from '../shared/time.js';
+import { AI, SERVICES, toItems } from './ai.js';
+import { keychain } from './secret.js';
+import { formatDue, nextOccurrence, dayDiff, dayAt, dayKey, hourOf, parseTime, reread, rezone, setZone, toField, zoneId } from '../shared/time.js';
+import { DAY } from '../shared/agenda.js';
+import { FIRST, MOST as MOST_PAGES, homeOf, inOrder } from '../shared/pages.js';
+import { clean, rewind } from '../shared/steps.js';
 
 const SRC = path.join(path.dirname(fileURLToPath(import.meta.url)), '..');
 const MAC = process.platform === 'darwin';
@@ -18,7 +23,10 @@ const AUTHOR = 'Asea';
 const HOME = 'https://github.com/SeaWaltz/sila';
 const MARGIN = 20; // 纸外面留给阴影的一圈
 const WIDTH = 264;
-const PAPERS = [['white', '白'], ['cream', '米黄'], ['blue', '浅蓝'], ['dark', '深色']];
+const FLAG = 19; // 有好几张纸时，纸顶上露出来的标签多高
+const PAPERS = [['white', '白'], ['cream', '米黄'], ['blue', '浅蓝'], ['green', '豆绿'], ['pink', '浅粉'], ['dark', '深色']];
+const NEWS = 4; // 哪一版的新东西说过了，只说一次
+const SIZES = [['small', '小', 0.9], ['normal', '标准', 1], ['large', '大', 1.15], ['huge', '特大', 1.32]]; // 字的大小：整张纸一起放大缩小
 const MINUTE = 60_000;
 const NUDGE_EVERY = 10 * MINUTE;
 const NUDGE_MAX = 6;
@@ -37,6 +45,7 @@ if (WIN) app.setAppUserModelId('app.sila.notes');
 let store;
 let phone;
 let updater;
+let ai;
 let tray;
 let sheet;
 let list;
@@ -44,15 +53,17 @@ let stage;
 let quitting = false;
 const alive = (w) => w && !w.isDestroyed();
 const settings = () => store.local.settings;
-/** App 专用密码加密了再存，只有这台电脑上的这个用户解得开 */
-const vault = {
-  load() { try { return JSON.parse(safeStorage.decryptString(Buffer.from(store.local.vault, 'base64'))); } catch { return null; } },
+const zoom = () => SIZES.find(([k]) => k === settings().size)?.[2] ?? 1;
+const wide = () => Math.ceil((WIDTH + MARGIN * 2) * zoom());
+/** 密码、钥匙加密了再存，只有这台电脑上的这个用户解得开。name：记在 local.json 的哪一项 */
+const sealed = (name) => ({
+  load() { try { return JSON.parse(safeStorage.decryptString(Buffer.from(store.local[name], 'base64'))); } catch { return null; } },
   save(x) {
-    if (x) store.local.vault = safeStorage.encryptString(JSON.stringify(x)).toString('base64');
-    else delete store.local.vault;
+    if (x) store.local[name] = safeStorage.encryptString(JSON.stringify(x)).toString('base64');
+    else delete store.local[name];
     store.saveLocal();
   },
-};
+});
 /** 向系统打听的事。没打包时一律用假的，免得开发和测试改到真电脑的登录项 */
 const system = app.isPackaged ? {
   idle: () => powerMonitor.getSystemIdleTime(),
@@ -64,7 +75,9 @@ const system = app.isPackaged ? {
     n.on('click', onClick);
     n.show();
   },
-  phone: MAC ? reminders(path.join(process.resourcesPath, '../MacOS/sila-reminders')) : icloud({ request, vault }),
+  phone: MAC ? reminders(path.join(process.resourcesPath, '../MacOS/sila-reminders')) : icloud({ request, vault: sealed('vault') }),
+  ai: { http: (...args) => request(...args, 'ai', 75_000), secret: MAC ? keychain({ service: '撕啦 AI', account: 'key' }) : sealed('aiKey') },
+  copy: (text) => clipboard.writeText(text),
   update: {
     platform: process.platform,
     arch: app.runningUnderARM64Translation ? 'arm64' : process.arch,
@@ -76,14 +89,16 @@ const system = app.isPackaged ? {
     install,
     page: () => shell.openExternal(PAGE),
   },
-} : { idle: () => 0, login: () => true, setLogin() {}, notify() {}, phone: { way: MAC ? 'reminders' : 'calendar', every: 60_000, connect: async () => ({ who: '（开发用的假手机）' }), pull: async () => [], push: async (put, remove, wrote) => { for (const x of put) wrote(x.key, x.key); for (const x of remove) wrote(x.key, null); } },
+} : { idle: () => 0, login: () => true, setLogin() {}, notify() {}, copied: '', copy(text) { system.copied = text; },
+  ai: { http: async (method, url, ...rest) => { if (new URL(url).hostname !== '127.0.0.1') throw new Error('开发时不联网'); return request(method, url, ...rest, 'ai', 3000); }, secret: { kept: null, async load() { return this.kept; }, async save(x) { this.kept = x; } } },
+  phone: { way: MAC ? 'reminders' : 'calendar', every: 60_000, connect: async () => ({ who: '（开发用的假手机）' }), pull: async () => [], push: async (put, remove, wrote) => { for (const x of put) wrote(x.key, x.key); for (const x of remove) wrote(x.key, null); } },
   update: { platform: process.platform, arch: process.arch, dir: path.join(app.getPath('userData'), 'update'), can: () => true, get: async () => { throw new Error('开发时不联网'); }, download: async () => {}, install() {}, page() {} } };
 
 /** 只管把一个请求发出去，跳转交给 icloud.js 自己判断 */
-function request(method, url, headers, body, part = 'icloud') {
+function request(method, url, headers, body, part = 'icloud', wait = 20_000) {
   return new Promise((resolve, reject) => {
     const r = net.request({ method, url, redirect: 'manual', session: session.fromPartition(part), credentials: 'omit', cache: 'no-store' });
-    const timer = setTimeout(() => { r.abort(); reject(new Error('等太久没回音')); }, 20_000);
+    const timer = setTimeout(() => { r.abort(); reject(new Error('等太久没回音')); }, wait);
     const over = (f) => (x) => { clearTimeout(timer); f(x); };
     for (const [k, v] of Object.entries(headers)) r.setHeader(k, v);
     r.on('redirect', (status, _m, location) => over(resolve)({ status, headers: { location }, text: '' }));
@@ -161,16 +176,53 @@ function float(win, on) {
 /** 保证窗口落在某块屏幕里（换了显示器、拔了外接屏之后也看得见） */
 function onScreen(b) {
   const a = screen.getDisplayMatching(b).workArea;
+  const m = MARGIN * zoom();
+  const head = pages().length > 1 ? FLAG * zoom() : 0; // 标签别躲到菜单栏后面去
   return {
     width: b.width, height: b.height,
-    x: Math.round(Math.min(Math.max(b.x, a.x - MARGIN), a.x + a.width - b.width + MARGIN)),
-    y: Math.round(Math.min(Math.max(b.y, a.y - MARGIN), a.y + a.height - b.height + MARGIN)),
+    x: Math.round(Math.min(Math.max(b.x, a.x - m), a.x + a.width - b.width + m)),
+    y: Math.round(Math.max(Math.min(b.y, a.y + a.height - b.height + m), a.y - m + head)),
   };
+}
+/** 纸能长多高，看它在哪块屏幕上；字多大，看设置 */
+const scaleNow = () => [zoom(), screen.getDisplayMatching(sheet.getBounds()).workArea.height];
+let scaled = '';
+function tellScale() {
+  const now = scaleNow();
+  if (now.join() === scaled) return;
+  scaled = now.join();
+  sheet.webContents.send('sila:scale', ...now);
+}
+/** 接上、拔掉屏幕，换了分辨率：纸回到自己放的地方。那块屏幕不在了，就先挪到还在的那块上 */
+let placing;
+function place() {
+  stageDisplay = null;
+  clearTimeout(placing);
+  placing = setTimeout(() => {
+    if (!alive(sheet)) return;
+    if (tear || drags.has(sheet)) { place(); return; } // 手上正拿着纸，放下再说
+    sheet.setBounds(onScreen({ ...sheet.getBounds(), ...store.local.sheet?.at }));
+    tellScale();
+  }, 400); // 系统会连着报好几次，等它摆好
+}
+/** 换了字的大小：贴着哪边屏幕的，还贴着哪边 */
+function resize(from) {
+  if (!alive(sheet)) return;
+  const b = sheet.getBounds();
+  const a = screen.getDisplayMatching(b).workArea;
+  const grow = MARGIN * (zoom() - from);
+  const width = wide();
+  const right = b.x + b.width / 2 > a.x + a.width / 2;
+  const at = { x: Math.round(right ? b.x + b.width - width + grow : b.x - grow), y: Math.round((store.local.sheet?.at?.y ?? b.y) - grow) };
+  sheet.setBounds(onScreen({ ...b, ...at, width }));
+  Object.assign((store.local.sheet ??= {}), { at, wide: width });
+  store.saveLocal();
+  tellScale();
 }
 
 function createSheet() {
   const a = screen.getPrimaryDisplay().workArea;
-  const size = { width: WIDTH + MARGIN * 2, height: 300 };
+  const size = { width: wide(), height: 300 };
   const saved = (store.local.sheet ??= {});
   if (saved.at && (saved.wide ?? 380) !== size.width) saved.at.x += (saved.wide ?? 380) - size.width; // 以前的纸宽一些，换窄了还贴着原来的右边
   saved.wide = size.width;
@@ -199,7 +251,7 @@ function toggleSheet() {
 function openList(view = 'torn', at = '') {
   if (alive(list)) { list.show(); list.focus(); list.webContents.send('sila:view', view, at); return; }
   list = createWindow(`list.html?view=${view}&at=${at}`, {
-    width: 620, height: 600, minWidth: 460, minHeight: 400, title: '撕啦', backgroundColor: '#f1f1ef',
+    width: Math.round(620 * zoom()), height: Math.round(600 * Math.min(1.2, zoom())), minWidth: 460, minHeight: 400, title: '撕啦', backgroundColor: '#f1f1ef',
     ...(MAC ? { titleBarStyle: 'hiddenInset', trafficLightPosition: { x: 16, y: 20 } } : { autoHideMenuBar: true }),
   });
   list.once('ready-to-show', () => list.show());
@@ -211,23 +263,73 @@ const having = (...status) => [...store.notes.values()].filter((n) => status.inc
 const activeNotes = () => having('desk');
 const onPaper = () => having('desk', 'done'); // 没办的和办完了还没撕的，都在纸上
 
+// ── 几张纸。只有一张的时候 pages() 是空的 ──
+const pages = () => inOrder(having('page'));
+/** 正摆在最上面的那张 */
+const page = () => homeOf({ page: store.local.sheet?.page }, pages());
+const here = (n) => homeOf(n, pages()) === page();
+const paperNow = () => store.notes.get(page())?.paper ?? settings().paper;
+function turnTo(id) {
+  (store.local.sheet ??= {}).page = id;
+  store.saveLocal();
+  tell(); // 先让它知道有这张
+  if (alive(sheet)) sheet.webContents.send('sila:turn', id);
+}
+/** 这件事在别的纸上，就换到那张 */
+function reveal(id) { const n = store.notes.get(id); if (n && !here(n)) turnTo(homeOf(n, pages())); }
+const byOrder = (a, b) => (a.order ?? 1e9) - (b.order ?? 1e9) || a.createdAt - b.createdAt;
+/** 刚挪过来的排在那张纸的最后，照原来的先后 */
+function lineUp(id, came) {
+  const list = pages();
+  const there = activeNotes().filter((n) => homeOf(n, list) === id && !came.includes(n.id)).sort(byOrder).map((n) => n.id);
+  [...there, ...came].forEach((k, i) => { if (store.notes.get(k).order !== i) store.update(k, { order: i }); });
+}
+/** 新写的在哪张纸上 */
+const onto = (x) => { const list = pages(); return list.length ? { page: list.some((p) => p.id === x?.page) ? x.page : page() } : {}; };
+/**
+ * 紧跟在 n 后面的 many 个位置：order 一样，写下的时间夹在它和下一件中间。
+ * 不给别的重新排号：别的电脑上刚改、还没传过来的字，会被这边整份盖掉
+ */
+function after(n, many) {
+  const same = (x) => (x.order ?? 1e9) === (n.order ?? 1e9) && homeOf(x, pages()) === homeOf(n, pages());
+  const end = Math.min(n.createdAt + 1, ...activeNotes().filter((x) => x.createdAt > n.createdAt && same(x)).map((x) => x.createdAt));
+  return Array.from({ length: many }, (_, i) => ({ order: n.order ?? null, createdAt: n.createdAt + ((end - n.createdAt) * (i + 1)) / (many + 1) }));
+}
+/** 从哪件里拿出来的，就还在那件的纸上 */
+const beside = (n) => { const list = pages(); return list.length ? { page: homeOf(n, list) } : {}; };
+
+/** 纸那边要知道的全部 */
+const state = () => ({ notes: onPaper(), waiting: having('waiting'), torn: having('torn'), pages: pages(), tip: tipNow(), aid: ai.on ? { name: ai.name, busy: ai.doing } : null });
 let refreshTimer;
 function refresh() {
   clearTimeout(refreshTimer);
-  refreshTimer = setTimeout(() => {
-    if (alive(sheet)) sheet.webContents.send('sila:notes', onPaper(), having('torn'), tipNow());
-    if (alive(list)) list.webContents.send('sila:changed');
-    buildTray();
-    phone?.poke();
-  }, 30);
+  refreshTimer = setTimeout(tell, 30);
 }
-const EDITABLE = ['text', 'due', 'repeat', 'timePhrase', 'dueMode'];
-const editable = (patch) => Object.fromEntries(Object.entries(patch ?? {}).filter(([k]) => EDITABLE.includes(k)));
+function tell() {
+  clearTimeout(refreshTimer);
+  if (alive(sheet)) sheet.webContents.send('sila:notes', state());
+  if (alive(list)) list.webContents.send('sila:changed');
+  buildTray();
+  phone?.poke();
+}
+const EDITABLE = ['text', 'due', 'repeat', 'timePhrase', 'dueMode', 'steps'];
+const editable = (patch) => {
+  const out = Object.fromEntries(Object.entries(patch ?? {}).filter(([k]) => EDITABLE.includes(k)));
+  if (out.steps) out.steps = clean(out.steps);
+  return out;
+};
 
 function patchNote(id, patch) {
   const n = store.update(id, patch);
   if (n) refresh();
   return n;
+}
+
+/** 整张纸写成一段字，好发给别人、贴进日报。再粘回撕啦，还是一件一件的 */
+function asText() {
+  const list = (...status) => having(...status).filter(here).sort((a, b) => (status[0] === 'done' ? b.doneAt - a.doneAt : byOrder(a, b)));
+  const line = (mark) => (n) => [`${mark} ${n.text.trim().replace(/\s*\n\s*/g, '，')}${n.due && !n.timePhrase && n.status === 'desk' ? `（${formatDue(n.due)}）` : ''}`, ...(n.steps ?? []).map((s) => `    ${s.done ? '☑' : '□'} ${s.text}`)].join('\n');
+  return [list('desk').map(line('□')), list('done').map(line('☑'))].filter((x) => x.length).map((x) => x.join('\n')).join('\n\n');
 }
 
 /** 能反悔的事都在这里排着，撤销一次退一步 */
@@ -239,6 +341,18 @@ function undo() {
   while (undos.length && undos.pop()() === false); // 已经用别的办法反悔过的，跳过
   undoing = false;
 }
+/** 一件事写着什么、办没办。撤销前比一比：后来又写过、勾过的就留着，不能把人写的字弄没了 */
+const gist = (n) => n && JSON.stringify([n.text, n.status, n.due, (n.steps ?? []).map((s) => [s.text, s.done])]);
+/** 那段字是哪天写的：“后天”从那天数起。后来改过字的，一天天试，看哪天写的才认成现在这个时间 */
+function wroteAt(n) {
+  if (n.dueMode === 'auto' && n.due) for (let t = n.createdAt, k = 0; t <= Date.now() && k < 400; t += DAY, k++) if (parseTime(n.text, t)?.due === n.due) return t;
+  return n.createdAt;
+}
+/** 反悔的事在别的纸上：换过去，让人看见 */
+const show = (id) => { if (undoing) reveal(id); };
+
+/** 重复的事，新的一次从头来：上一次勾过的几步都放开。昨天吃过的药，今天还得吃 */
+const anew = (n) => (n.steps ? { steps: n.steps.map((s) => ({ ...s, done: false })) } : {});
 
 /** 打勾 = 办完了，留在纸上。重复的事：办完的是今天这一份，本体等下一次再回来。rang：在手机上响过了 */
 function finish(id, rang = false) {
@@ -249,10 +363,11 @@ function finish(id, rang = false) {
   let mark = id;
   if (n.repeat) {
     const { id: _own, ...rest } = n;
-    mark = store.create({ ...rest, ...done, repeat: null, from: { id, due: n.due } }).id;
-    store.update(id, { status: 'waiting', ringing: false, acked: false, due: n.acked ? n.due : nextOccurrence(n.repeat, Math.max(now, n.due ?? 0)) });
+    mark = store.create({ ...rest, ...done, repeat: null, from: { id, due: n.due, acked: !!n.acked } }).id;
+    store.update(id, { status: 'waiting', ringing: false, acked: false, due: n.acked ? n.due : nextOccurrence(n.repeat, Math.max(now, n.due ?? 0)), ...anew(n) });
   } else store.update(id, done);
   undoable(() => unfinish(mark));
+  show(mark);
   refresh();
   return true;
 }
@@ -264,7 +379,7 @@ function unfinish(id) {
   const now = Date.now();
   const own = n.from && store.notes.get(n.from.id);
   if (own?.status === 'waiting') {
-    store.update(own.id, { status: 'desk', ...(n.rang ? { due: nextOccurrence(own.repeat, now), acked: true } : { due: n.from.due }) });
+    store.update(own.id, { status: 'desk', ...(n.rang ? { due: nextOccurrence(own.repeat, now), acked: true } : { due: n.from.due, acked: !!n.from.acked }), ...(own.steps ? { steps: own.steps.map((s) => ({ ...s, done: n.steps?.find((x) => x.id === s.id)?.done ?? s.done })) } : {}) }); // 步骤后来改过的，照新的，只把勾带回来
     store.remove(id);
     undoable(() => finish(own.id));
   } else {
@@ -272,6 +387,7 @@ function unfinish(id) {
     store.update(id, { status: 'desk', doneAt: null, tornAt: null, batch: null, dropped: false, from: null, rang: false, due: !past ? n.due : n.repeat ? nextOccurrence(n.repeat, now) : null });
     undoable(() => finish(id));
   }
+  show(own?.id ?? id);
   refresh();
   return true;
 }
@@ -289,6 +405,7 @@ function restoreBatch(batch) {
   const piece = having('torn').filter((n) => n.batch === batch);
   if (!piece.length) return false;
   for (const n of piece) store.update(n.id, { status: 'done', doneAt: n.doneAt ?? n.tornAt, tornAt: null, batch: null });
+  reveal(piece[0].id);
   if (alive(sheet)) sheet.webContents.send('sila:taped');
   refresh();
   return true;
@@ -303,6 +420,7 @@ function discard(id) {
   undoable(() => {
     if (!store.notes.get(id)?.dropped) return false;
     store.update(id, { status, due, ringing, tornAt: null, dropped: false });
+    show(id);
     refresh();
     return true;
   });
@@ -363,7 +481,7 @@ function checkDue() {
     if (n.ringing && n.repeat && n.repeat.kind !== 'every' && nextOccurrence(n.repeat, n.due) <= now) { // 上一次一直没理，又到了下一次：重新叫
       let { due } = n;
       for (let t = due; (t = nextOccurrence(n.repeat, t)) && t <= now;) due = t;
-      store.update(n.id, { ringing: false, due });
+      store.update(n.id, { ringing: false, due, ...anew(n) });
     }
     if (n.ringing) {
       const k = nudges.get(n.id) ?? { n: 0, at: now };
@@ -373,7 +491,7 @@ function checkDue() {
       nudges.delete(n.id);
       if (n.due && n.due <= now && !(now < settled && now - n.due > MINUTE)) {
         nudges.set(n.id, { n: 0, at: now });
-        fresh.push(store.update(n.id, { ringing: true, acked: false, status: 'desk' }));
+        fresh.push(store.update(n.id, { ringing: true, acked: false, status: 'desk', ...(n.acked ? anew(n) : {}) })); // acked：上一次已经响过、说过“知道了”，这是新的一次
       }
     }
   }
@@ -388,6 +506,7 @@ function checkDue() {
   eveningAsk(now);
   phone.beat(now, having('desk').some((n) => n.ringing));
   updater.beat(now);
+  store.backup(toField(now).slice(0, 10), now);
 }
 
 // ── 手机上也提醒 ──
@@ -456,6 +575,7 @@ function tipNow() {
   const n = activeNotes().filter((x) => x.ringing).length;
   if (!n) missed = false;
   if (missed) return { kind: 'missed', n };
+  if (store.lost.length) return { kind: 'lost', n: store.lost.filter((x) => x.status !== 'page').length, cloud: !!(settings().dataDir || store.problem) };
   const up = updater.tip();
   if (up && up.kind !== 'update') return up; // 人点了更新，正等着呢
   if (!phone.broken) cutSeen = null;
@@ -465,6 +585,7 @@ function tipNow() {
     if (ids.length) return { kind: 'evening', ids };
     evening = null;
   }
+  if (store.local.news !== NEWS) return { kind: 'news' }; // 从旧版升上来的：新东西都收着，不说一声没人知道
   if (!store.local.askedLogin && !system.login() && (!store.firstRun || [...store.notes.values()].some((x) => x.due))) return { kind: 'login' };
   if (up) return up;
   if (store.local.rung && !n && !phone.on && !store.local.askedPhone) return { kind: 'phone' }; // 在电脑上响过一回，才说得明白手机响有什么用
@@ -496,6 +617,7 @@ function tomorrow(ids) {
   if (was.length) undoable(() => {
     const left = was.filter(([id]) => store.notes.get(id)?.status === 'desk' && store.notes.get(id).due === at);
     for (const [id, old] of left) store.update(id, old);
+    if (left.length && !left.some(([id]) => here(store.notes.get(id)))) reveal(left[0][0]);
     refresh();
     return left.length > 0;
   });
@@ -537,7 +659,7 @@ function placeStage(display) {
 }
 
 async function primeTear(win, rect) {
-  const ids = having('done').map((n) => n.id);
+  const ids = having('done').filter(here).map((n) => n.id);
   if (tear?.busy || !ids.length) return false;
   const mine = (tear = { win, ids, busy: false });
   const wb = win.getBounds();
@@ -551,7 +673,7 @@ async function primeTear(win, rect) {
   placeStage(screen.getDisplayMatching(wb));
   mine.seed = 1 + ((Math.random() * 2 ** 30) | 0);
   mine.rect = { x: wb.x + rect.x, y: wb.y + rect.y, w: rect.w, h: rect.h };
-  stage.webContents.send('sila:prime', { pixels, pw: real, ph: pixels.length / 4 / real, rect: mine.rect, seed: mine.seed, edge: rect.edge, back: rect.back, fiber: rect.fiber, sound: settings().sound });
+  stage.webContents.send('sila:prime', { pixels, pw: real, ph: pixels.length / 4 / real, rect: mine.rect, seed: mine.seed, zoom: rect.zoom, edge: rect.edge, back: rect.back, fiber: rect.fiber, sound: settings().sound });
   return true;
 }
 
@@ -615,20 +737,61 @@ const PHONE_PAGES = {
 const drags = new WeakMap();
 const CALLS = {
   boot(win) {
-    if (win === sheet) return { notes: onPaper(), torn: having('torn'), tip: tipNow(), peek: store.local.sheet?.peek ?? true, paper: settings().paper, zone: settings().zone, sound: settings().sound, tall: screen.getDisplayMatching(win.getBounds()).workArea.height };
+    if (win === sheet) return { ...state(), page: page(), peek: store.local.sheet?.peek ?? true, paper: settings().paper, zone: settings().zone, sound: settings().sound, zoom: zoom(), tall: screen.getDisplayMatching(win.getBounds()).workArea.height };
     if (win === stage) return { origin: { x: win.getBounds().x, y: win.getBounds().y } };
     return CALLS.all();
   },
   all: () => ({
-    notes: [...store.notes.values()], settings: settings(), papers: PAPERS, problem: store.problem, hotkeyOk: store.hotkeyOk !== false,
-    openAtLogin: system.login(), dir: store.dir, version: app.getVersion(), author: AUTHOR, update: updater.view(), phone: phone.view(),
+    notes: [...store.notes.values()], tally: store.tallies(), settings: settings(), page: page(), paper: paperNow(), papers: PAPERS, sizes: SIZES, zoom: zoom(), missing: store.missing(), problem: store.problem, hotkeyOk: store.hotkeyOk !== false,
+    openAtLogin: system.login(), dir: store.dir, version: app.getVersion(), author: AUTHOR, update: updater.view(), phone: phone.view(), ai: ai.view(),
   }),
   add(win, fields) {
-    const n = store.create({ ...editable(fields), status: 'desk' });
+    const n = store.create({ ...editable(fields), ...onto(fields), status: 'desk' });
     refresh();
     return n;
   },
-  update: (win, id, patch) => { store.update(id, { ...editable(patch), ...('due' in (patch ?? {}) ? { acked: false } : {}) }); refresh(); },
+  /** 一次粘进来好几件，打过勾的直接归到办完的里。撤销就整串拿走 */
+  addMany(win, list) {
+    const now = Date.now();
+    const made = list.slice(0, 50).map((x, i) => store.create({ ...(x.done ? { text: String(x.text), ...(x.steps ? { steps: clean(x.steps) } : {}), status: 'done', doneAt: now - i } : { ...editable(x), status: 'desk' }), ...onto(x), createdAt: now + i }));
+    const was = made.map((n) => [n.id, gist(n)]);
+    undoable(() => {
+      const left = was.filter(([id, g]) => gist(store.notes.get(id)) === g);
+      for (const [id] of left) store.remove(id);
+      refresh();
+      return left.length > 0;
+    });
+    refresh();
+    return made;
+  },
+  /** 刚粘进来的几件其实是一件：合起来 */
+  join(win, ids, fields) {
+    const parts = ids.map((id) => store.notes.get(id)).filter((n) => ['desk', 'done'].includes(n?.status)).map((n) => ({ ...n }));
+    if (!parts.length) return;
+    const whole = store.create({ ...editable(fields), ...beside(parts[0]), status: 'desk', createdAt: parts[0].createdAt, order: parts[0].order });
+    for (const { id } of parts) store.remove(id);
+    undoable(() => {
+      const { text, status, steps = [] } = store.notes.get(whole.id) ?? {};
+      if (text !== fields.text || status !== 'desk') return false;
+      store.remove(whole.id);
+      parts.forEach((n, i) => store.create({ ...n, ...(!i && steps.length ? { steps: [...(n.steps ?? []), ...steps] } : {}), updatedAt: Date.now() })); // 合起来以后又写的几步，跟着头一件
+      refresh();
+      return true;
+    });
+    refresh();
+  },
+  /** back：这一下能撤销 */
+  update: (win, id, patch, back) => {
+    const n = store.notes.get(id);
+    if (!n) { refresh(); return; }
+    const now = editable(patch);
+    const was = { ...Object.fromEntries(Object.keys(now).map((k) => [k, n[k]])), ...('due' in now ? { acked: !!n.acked } : {}) };
+    const moved = 'due' in now && now.due !== n.due; // 换了时间，就不算在响了
+    store.update(id, { ...now, ...('due' in now ? { acked: false } : {}), ...(moved ? { ringing: false } : {}) });
+    if (moved) calm();
+    if (back) undoable(() => { const x = store.notes.get(id); if (!x || Object.keys(now).some((k) => x[k] !== now[k])) return false; store.update(id, was); show(id); refresh(); return true; });
+    refresh();
+  },
   tick: (win, id, on) => {
     if (on) return finish(id);
     const n = store.notes.get(id);
@@ -637,13 +800,216 @@ const CALLS = {
   reorder: (win, ids) => { ids.forEach((id, i) => { if (store.notes.get(id)?.status === 'desk' && store.notes.get(id).order !== i) store.update(id, { order: i }); }); refresh(); },
   drop: (win, id) => discard(id),
   undo: () => undo(),
+
+  // 一件事的几步
+  /** back：这一下能撤销 */
+  steps(win, id, list, back) {
+    const n = store.notes.get(id);
+    if (!n) return;
+    const was = n.steps ?? [];
+    const now = clean(list);
+    store.update(id, { steps: now });
+    if (back) undoable(() => {
+      const cur = store.notes.get(id)?.steps;
+      const old = cur && rewind(was, now, cur);
+      if (!old || JSON.stringify(old) === JSON.stringify(cur)) return false;
+      store.update(id, { steps: old });
+      show(id);
+      refresh();
+      return true;
+    });
+    refresh();
+  },
+  fold: (win, id, on) => patchNote(id, { fold: !!on }),
+  /** 一步单独拿出来，变成一件，排在原来那件后面 */
+  apart(win, id, step) {
+    const n = store.notes.get(id);
+    const s = n?.steps?.find((x) => x.id === step);
+    if (!s) return;
+    const was = n.steps;
+    const now = was.filter((x) => x !== s);
+    const own = store.create({ text: s.text, ...beside(n), ...after(n, 1)[0], status: 'desk' });
+    CALLS.steps(win, id, now);
+    undoable(() => {
+      const x = store.notes.get(own.id);
+      const from = store.notes.get(id);
+      if (x?.status !== 'desk' || x.text !== s.text || from?.status !== 'desk') return false;
+      const steps = rewind(was, now, from.steps ?? []);
+      steps.splice(steps.findIndex((y) => y.id === s.id) + 1, 0, ...(x.steps ?? [])); // 拿出来以后又写的几步，接在它后面
+      store.remove(own.id);
+      store.update(id, { steps });
+      show(id);
+      refresh();
+      return true;
+    });
+    refresh();
+  },
+
+  // AI 帮忙。都是人点了才问，问的只有那一段字
+  async aiOn(win, how) { const r = await ai.connect(how ?? {}); refresh(); return r; },
+  aiOff: () => ai.off(),
+  aiModel: (win, model) => ai.setModel(String(model)),
+  aiPage: (win, id) => { const s = SERVICES.find((x) => x.id === id); if (s?.keys) shell.openExternal(s.keys); },
+  /** 不等了。写了 id：人动手改这件了，正要理它的话就别理了；正在给它拆步骤的不碍事 */
+  aiStop: (win, id) => { if (!id || (ai.doing?.id === id && ai.doing.kind === 'split')) ai.stop(); },
+  aiReport: (win, text) => ai.ask('report', String(text)),
+  /** 拆成几步，接在写好的几步后面 */
+  async aiSteps(win, id) {
+    const n = store.notes.get(id);
+    if (n?.status !== 'desk') return {};
+    const was = (n.steps ?? []).map((s) => s.text);
+    const r = await ai.ask('steps', was.length ? `${n.text}\n\n已经写好的几步：\n${was.join('\n')}` : n.text, id);
+    if (r.error) return r;
+    const now = store.notes.get(id);
+    if (now?.status !== 'desk') return { error: 'stopped' }; // 等的时候人已经勾了、不要了
+    const got = toItems(r.text).flatMap((x) => [x, ...(x.steps ?? [])]).filter((x) => !was.includes(x.text)).map(({ text }) => ({ text }));
+    if (!got.length) return { error: 'odd' };
+    if (now.fold) store.update(id, { fold: false });
+    CALLS.steps(win, id, [...(now.steps ?? []), ...got], true);
+    return {};
+  },
+  /** 一大段话理成几件，顶替原来那件。撤销就变回原来那一段 */
+  async aiSplit(win, id) {
+    const n = store.notes.get(id);
+    if (n?.status !== 'desk') return {};
+    if (n.steps?.length) return { error: 'steps' };
+    const { text } = n;
+    const r = await ai.ask('split', text, id);
+    if (r.error) return r;
+    const old = { ...store.notes.get(id) };
+    if (old.status !== 'desk' || old.text !== text || old.steps?.length) return { error: 'stopped' }; // 等的时候人改了，听人的
+    const list = toItems(r.text);
+    if (!list.length) return { error: 'odd' };
+    if (list.length === 1) {
+      if (!list[0].steps) return { error: 'one' };
+      CALLS.steps(win, id, list[0].steps, true);
+      return {};
+    }
+    const now = Date.now();
+    const spots = [{}, ...after(old, list.length - 1)]; // 头一件就在原来的位置
+    const since = wroteAt(old); // 昨天写的“后天”，说的是明天
+    const said = parseTime(text, since)?.phrase;
+    const { due, repeat, ringing, acked, dueMode } = old;
+    const made = list.map((x, i) => {
+      const t = parseTime(x.text, since);
+      const same = t && t.phrase === said; // 原来那段认出来的就是这个时间：提醒原样带过来，自己改过的也算
+      const soon = t && (t.due > now ? t.due : t.repeat ? nextOccurrence(t.repeat, now) : null); // 已经过去的，别一理完就响
+      return store.create({ ...editable(x), ...(same ? { due, repeat, ringing, acked, dueMode } : { due: soon ?? null, repeat: t?.repeat ?? null }), timePhrase: t?.phrase ?? null, ...beside(old), status: 'desk', order: old.order ?? null, createdAt: old.createdAt, ...spots[i] });
+    });
+    if (due && dueMode === 'manual' && !made.some((x) => x.due === due) && !made[0].due) store.update(made[0].id, { due, repeat, ringing, acked, dueMode }); // 字里没写、自己定的时间，留给头一件
+    store.update(id, { status: 'torn', tornAt: now, dropped: 'split', ringing: false }); // 原话收到纸底下，万一漏理了什么，还找得回来
+    const was = made.map((x) => [x.id, gist(x)]);
+    const back = () => {
+      if (store.notes.get(id)?.status === 'desk') return false;
+      for (const [k, g] of was) if (gist(store.notes.get(k)) === g) store.remove(k);
+      if (store.notes.has(id)) store.update(id, { ...old, dropped: false }); else store.create({ ...old, updatedAt: Date.now() });
+      show(id);
+      refresh();
+      return true;
+    };
+    back.tag = `split ${id}`;
+    undoable(back);
+    calm();
+    refresh();
+    return { back: back.tag };
+  },
+
+  // 几张纸
+  turn(win, id) { (store.local.sheet ??= {}).page = id; store.saveLocal(); if (alive(list)) list.webContents.send('sila:changed'); },
+  /** 加一张。头一回加，原来那张也得有个名字 */
+  pageAdd() {
+    const list = pages();
+    if (list.length >= MOST_PAGES) return;
+    if (!list.length) list.push(store.create({ id: FIRST, status: 'page', text: '待办', paper: settings().paper, order: 0 }));
+    const used = list.map((p) => p.paper);
+    const p = store.create({ status: 'page', text: '', paper: PAPERS.find(([k]) => k !== 'dark' && !used.includes(k))?.[0] ?? 'white', order: Math.max(...list.map((x) => x.order ?? 0)) + 1 });
+    undoable(() => { if (!store.notes.has(p.id) || [...store.notes.values()].some((n) => n.page === p.id)) return false; CALLS.pageDrop(null, p.id); return true; });
+    if (alive(sheet)) sheet.setBounds(onScreen(sheet.getBounds())); // 贴着屏幕顶的，让出标签的地方
+    turnTo(p.id);
+    sheet.webContents.send('sila:do', 'name', p.id);
+  },
+  pageName(win, id, name) {
+    if (store.notes.get(id)?.status !== 'page') return;
+    store.update(id, { text: String(name).replace(/\s+/g, ' ').trim().slice(0, 12) || `第 ${pages().findIndex((p) => p.id === id) + 1} 张` });
+    refresh();
+  },
+  pagePaper(win, id, paper) {
+    if (!PAPERS.some(([k]) => k === paper)) return;
+    if (id === FIRST || !store.notes.has(id)) settings().paper = paper; // 只有一张的时候，纸色记在设置里
+    if (store.notes.has(id)) store.update(id, { paper });
+    store.saveLocal();
+    if (alive(sheet)) sheet.webContents.send('sila:paper', paperNow());
+    refresh();
+  },
+  pageShift(win, id, step) {
+    const ids = pages().map((p) => p.id);
+    const i = ids.indexOf(id);
+    if (i < 0 || !ids[i + step]) return;
+    [ids[i], ids[i + step]] = [ids[i + step], ids[i]];
+    ids.forEach((x, k) => store.update(x, { order: k }));
+    refresh();
+  },
+  /** 不要这张纸了。keep：没办的挪到旁边那张；不然就当都不要了。办完的照样撕下来 */
+  pageDrop(win, id, keep = true) {
+    const list = pages();
+    const at = list.findIndex((p) => p.id === id);
+    if (at < 0 || list.length < 2) return;
+    const now = Date.now();
+    const front = page() === id;
+    const to = list[at ? at - 1 : 1].id;
+    const own = { ...list[at] };
+    const mine = [...store.notes.values()].filter((n) => ['desk', 'waiting', 'done'].includes(n.status) && homeOf(n, list) === id);
+    const look = (n) => Object.fromEntries(['page', 'order', 'status', 'ringing', 'tornAt', 'batch', 'tape', 'dropped'].map((k) => [k, n[k]]));
+    const was = new Map(mine.map((n) => [n.id, look(n)]));
+    const seed = 1 + ((Math.random() * 2 ** 30) | 0);
+    for (const n of mine) {
+      if (n.status === 'done') store.update(n.id, { status: 'torn', tornAt: now, batch: `${now}-${seed}`, tape: seed });
+      else if (!keep) store.update(n.id, { status: 'torn', tornAt: now, dropped: true, ringing: false });
+      if (keep || n.status === 'done') store.update(n.id, { page: to });
+    }
+    store.remove(id);
+    if (keep) lineUp(to, mine.filter((n) => n.status === 'desk').sort(byOrder).map((n) => n.id));
+    const then = new Map(mine.map((n) => [n.id, look(n)]));
+    const back = () => {
+      if (store.notes.has(id)) return false;
+      store.create({ ...own, updatedAt: Date.now() });
+      for (const [k, old] of was) { // 后来又勾过、挪过的，照后来的
+        const n = store.notes.get(k);
+        if (n) store.update(k, Object.fromEntries(Object.entries(old).filter(([f]) => n[f] === then.get(k)[f])));
+      }
+      turnTo(id);
+      refresh();
+      return true;
+    };
+    back.tag = `page ${id}`;
+    undoable(back);
+    if (front) turnTo(to);
+    calm();
+    refresh();
+  },
+  /** 单撤销某一下，不管后来又做了什么：刚不要的那张纸拿回来，AI 理过的变回原来那段 */
+  takeBack(win, tag) { const i = undos.findLastIndex((f) => f.tag === tag); if (i >= 0) undos.splice(i, 1)[0](); },
+  pageMenu: (win, id) => pageMenu(id),
+  /** 挪到另一张纸上 */
+  move(win, id, to) {
+    const n = store.notes.get(id);
+    if (!n || !pages().some((p) => p.id === to) || homeOf(n, pages()) === to) return;
+    const { page: from, order } = n;
+    store.update(id, { page: to });
+    if (n.status === 'desk') lineUp(to, [id]);
+    undoable(() => { if (store.notes.get(id)?.page !== to) return false; store.update(id, { page: from, order }); show(id); refresh(); return true; });
+    refresh();
+  },
+
   snooze: (win, id, choice) => snooze(id, choice),
   tomorrow: (win, ids) => tomorrow(ids),
   /** 纸顶上那句话的回答。登录项可能被系统拦下，没设成要告诉人 */
   answer(win, kind, yes) {
     let ok = true;
     if (kind === 'missed') missed = false;
+    if (kind === 'lost') { store[yes ? 'restore' : 'forget'](store.lost); }
     if (kind === 'cut') cutSeen = phone.fail;
+    if (kind === 'news') { store.local.news = NEWS; store.saveLocal(); }
     if (kind === 'phone') { store.local.askedPhone = true; store.saveLocal(); }
     if (yes && kind === 'cut' && phone.fail === 'ask') phone.connect(); // 只差再点一次“允许”，直接弹出来
     else if (yes && (kind === 'cut' || kind === 'phone')) openList('settings', 'phone');
@@ -659,27 +1025,35 @@ const CALLS = {
   },
   loginSettings: () => { shell.openExternal(MAC ? 'x-apple.systempreferences:com.apple.LoginItems-Settings.extension' : 'ms-settings:startupapps'); },
   back: (win, id) => unfinish(id),
+  /** 从备份里拿回来 */
+  recover: (win, ids) => { store.restore(store.missing().filter((n) => ids.includes(n.id))); refresh(); },
+  /** 字大一号、小一号，0 是回到标准 */
+  zoom: (win, step) => CALLS.set(win, 'size', SIZES[step ? Math.min(SIZES.length - 1, Math.max(0, SIZES.findIndex(([k]) => k === settings().size) + Math.sign(step))) : 1][0]),
   restoreBatch: (win, batch) => restoreBatch(batch),
-  erase: (win, ids) => { for (const id of ids) if (store.notes.get(id)?.status === 'torn') store.remove(id); refresh(); },
+  erase: (win, ids) => { for (const id of ids) if (store.notes.get(id)?.status === 'torn') store.discard(store.notes.get(id)); refresh(); },
   emptyTorn: async (win) => {
     const torn = having('torn');
     const { response } = await dialog.showMessageBox(win, {
       type: 'warning', message: `清空撕掉的 ${torn.length} 件？`, detail: '清空后就粘不回来了。', buttons: ['清空', '留着'], defaultId: 1, cancelId: 1,
     });
-    if (response === 0) { for (const n of torn) store.remove(n.id); refresh(); }
+    if (response === 0) { for (const { id } of torn) { const n = store.notes.get(id); if (n?.status === 'torn') store.discard(n); } refresh(); } // 问的这会儿，有的可能又贴回去了
   },
   peek: (win, on) => { (store.local.sheet ??= {}).peek = !!on; store.saveLocal(); },
-  openList: (win, view) => openList(view),
+  openList: (win, view, at) => openList(view, at),
+  /** 到纸上去看这件 */
+  reveal(win, id) { showSheet(false); reveal(id); sheet.webContents.send('sila:do', 'look', id); },
   hide: () => sheet.hide(),
-  menu: (win, id) => sheetMenu(id),
+  /** far：日历里往后看的那几次，只是看看 */
+  menu: (win, id, step, far) => sheetMenu(id, step, far),
   async set(win, key, value) {
     if (key === 'openAtLogin') { system.setLogin(!!value); store.local.askedLogin = true; }
     else if (key === 'hotkey') {
       const before = settings().hotkey;
       settings().hotkey = String(value);
       if (!bindHotkey()) { settings().hotkey = before; bindHotkey(); return { error: `「${value}」已经被别的软件占用了，换一个试试` }; }
-    } else if (key === 'paper' && PAPERS.some(([p]) => p === value)) { settings().paper = value; sheet.webContents.send('sila:paper', value); }
+    } else if (key === 'paper' && PAPERS.some(([p]) => p === value)) CALLS.pagePaper(win, page(), value);
     else if (key === 'zone') changeZone(value);
+    else if (key === 'size' && SIZES.some(([k]) => k === value)) { const from = zoom(); settings().size = value; resize(from); }
     else if (['sound', 'onTop', 'morning', 'evening', 'updates', 'alarm'].includes(key)) settings()[key] = !!value;
     if (key === 'sound') sheet.webContents.send('sila:sound', !!value);
     if (key === 'onTop') float(sheet, !!value);
@@ -703,6 +1077,7 @@ const CALLS = {
   updateCheck: () => updater.check(),
   updatePage: () => { system.update.page(); },
   home: () => { shell.openExternal(HOME); },
+  copy: (win, text) => system.copy(String(text)),
   revealDir: () => { shell.openPath(store.dir); },
 
   // 手机
@@ -732,12 +1107,13 @@ const SENDS = {
     const b = win.getBounds();
     Object.assign((store.local.sheet ??= {}), { at: { x: b.x, y: b.y } });
     store.saveLocal();
+    tellScale();
   },
   /** 纸长了短了，窗口跟着变 */
   size(win, h) {
     if (win !== sheet) return;
     const b = win.getBounds();
-    const height = Math.min(Math.ceil(h), screen.getDisplayMatching(b).workArea.height + MARGIN * 2);
+    const height = Math.min(Math.ceil(h), Math.ceil(screen.getDisplayMatching(b).workArea.height + MARGIN * 2 * zoom()));
     if (height === b.height) return;
     const at = store.local.sheet?.at?.y ?? b.y; // 长到底了会往上顶，短回来再落回原处
     win.setBounds(onScreen({ ...b, y: drags.has(win) ? b.y : at, height }));
@@ -776,32 +1152,69 @@ ipcMain.on('send', (e, name, ...args) => {
 
 // ───────────────────────── 菜单、托盘、快捷键 ─────────────────────────
 
-function sheetMenu(id) {
+const paperMenu = (id, now) => PAPERS.map(([paper, label]) => ({ label, type: 'radio', checked: now === paper, click: () => CALLS.pagePaper(sheet, id, paper) }));
+function sheetMenu(id, step, far) {
   const n = store.notes.get(id);
   const say = (what) => () => sheet.webContents.send('sila:do', what, id);
+  const list = pages();
+  const s = n?.steps?.find((x) => x.id === step);
   Menu.buildFromTemplate([
-    ...(n?.status === 'desk' ? [
+    ...(s && n.status === 'desk' ? [
+      { label: '这一步单独拿出来', click: () => CALLS.apart(sheet, id, step) },
+      { label: '这一步不要了', click: () => CALLS.steps(sheet, id, n.steps.filter((x) => x !== s), true) },
+      { type: 'separator' },
+    ] : []),
+    ...(far && ['desk', 'waiting'].includes(n?.status) ? [
+      { label: '拷贝', click: () => system.copy(n.text) },
+      { label: '以后都不用了', click: () => discard(id) },
+      { type: 'separator' },
+    ] : n?.status === 'desk' ? [
       { label: n.repeat ? '办完了，下次再来' : '办完了', click: say('tick') },
       { label: '改', click: say('edit') },
       { label: '提醒我…', click: say('remind') },
-      { label: '拷贝', click: () => clipboard.writeText(n.text) },
+      { label: n.steps?.length ? '再加一步' : '拆成几步', click: say('step') },
+      ...(ai.on ? [{ label: 'AI 帮忙', enabled: !ai.doing, submenu: [{ label: '拆成几步', click: say('aiSteps') }, { label: '理成几件', enabled: !n.steps?.length, click: say('aiSplit') }] }] : []),
+      ...(list.length > 1 ? [{ label: '挪到', submenu: list.filter((p) => p.id !== homeOf(n, list)).map((p) => ({ label: p.text, click: () => CALLS.move(sheet, id, p.id) })) }] : []),
+      { label: '拷贝', click: () => system.copy(n.text) },
       { label: n.repeat ? '以后都不用了' : '不要了', click: () => discard(id) },
       { type: 'separator' },
     ] : n?.status === 'done' ? [
       { label: '还没办完', click: () => unfinish(id) },
-      { label: '拷贝', click: () => clipboard.writeText(n.text) },
+      { label: '拷贝', click: () => system.copy(n.text) },
       { type: 'separator' },
     ] : []),
-    ...(having('done').length ? [{ label: '把办完的撕掉', click: say('tear') }] : []),
+    ...(having('done').some(here) ? [{ label: '把办完的撕掉', click: say('tear') }] : []),
     ...(undos.length ? [{ label: '撤销', click: undo }] : []),
-    ...(having('done').length || undos.length ? [{ type: 'separator' }] : []),
-    { label: '纸色', submenu: PAPERS.map(([paper, label]) => ({ label, type: 'radio', checked: settings().paper === paper, click: () => CALLS.set(sheet, 'paper', paper) })) },
+    ...(onPaper().some(here) ? [{ label: '拷贝整张', click: () => system.copy(asText()) }] : []),
+    ...(onPaper().some(here) || undos.length ? [{ type: 'separator' }] : []),
+    { label: '日历', click: say('month') },
+    { label: '统计', click: () => openList('count') },
+    ...(list.length < MOST_PAGES ? [{ label: '加一张纸', click: () => CALLS.pageAdd() }] : []),
+    { type: 'separator' },
+    { label: '纸色', submenu: paperMenu(page(), paperNow()) },
     { label: '总在最前', type: 'checkbox', checked: settings().onTop, click: () => CALLS.set(sheet, 'onTop', !settings().onTop) },
     { label: '不用时收成一条', type: 'checkbox', checked: store.local.sheet?.peek ?? true, click: say('peek') },
     { type: 'separator' },
     { label: '撕掉的', click: () => openList('torn') },
     { label: '设置', click: () => openList('settings') },
     { label: '先收起来', click: () => sheet.hide() },
+  ]).popup({ window: sheet });
+}
+
+/** 在纸顶上的标签上点右键 */
+function pageMenu(id) {
+  const list = pages();
+  const i = list.findIndex((p) => p.id === id);
+  if (i < 0) return;
+  const say = (what) => () => sheet.webContents.send('sila:do', what, id);
+  Menu.buildFromTemplate([
+    { label: '改名字', click: say('name') },
+    { label: '纸色', submenu: paperMenu(id, list[i].paper) },
+    ...(i > 0 ? [{ label: '往左挪', click: () => CALLS.pageShift(sheet, id, -1) }] : []),
+    ...(i < list.length - 1 ? [{ label: '往右挪', click: () => CALLS.pageShift(sheet, id, 1) }] : []),
+    { type: 'separator' },
+    { label: '不要这张纸了', click: say('pageDrop') },
+    ...(list.length < MOST_PAGES ? [{ label: '再加一张', click: () => CALLS.pageAdd() }] : []),
   ]).popup({ window: sheet });
 }
 
@@ -820,7 +1233,7 @@ function buildTray() {
   trayMenu = Menu.buildFromTemplate([
     { label: `写一件（${prettyKey(settings().hotkey)}）`, click: () => showSheet() },
     { type: 'separator' },
-    ...(lines.length ? [{ label: '接下来', enabled: false }, ...lines.map((l) => ({ label: l.label, click: () => showSheet(false) })), { type: 'separator' }] : []),
+    ...(lines.length ? [{ label: '接下来', enabled: false }, ...lines.map((l) => ({ label: l.label, click: () => CALLS.reveal(sheet, l.id) })), { type: 'separator' }] : []),
     { label: '撕掉的', click: () => openList('torn') },
     { label: '设置', click: () => openList('settings') },
     { type: 'separator' },
@@ -846,7 +1259,7 @@ function bindHotkey() {
 function appMenu() {
   Menu.setApplicationMenu(MAC ? Menu.buildFromTemplate([
     { label: '撕啦', submenu: [{ role: 'about', label: '关于撕啦' }, { label: '设置…', accelerator: 'Command+,', click: () => openList('settings') }, { type: 'separator' }, { role: 'hide', label: '隐藏' }, { role: 'quit', label: '退出撕啦' }] },
-    { label: '纸', submenu: [{ label: '写一件', accelerator: 'Command+N', click: () => showSheet() }, { label: '撕掉的', accelerator: 'Command+L', click: () => openList('torn') }, { role: 'close', label: '关闭窗口' }] },
+    { label: '纸', submenu: [{ label: '写一件', accelerator: 'Command+N', click: () => showSheet() }, { label: '加一张纸', click: () => { showSheet(false); CALLS.pageAdd(); } }, { type: 'separator' }, { label: '撕掉的', accelerator: 'Command+L', click: () => openList('torn') }, { label: '统计', click: () => openList('count') }, { role: 'close', label: '关闭窗口' }] },
     { label: '编辑', submenu: [{ role: 'undo', label: '撤销' }, { role: 'redo', label: '重做' }, { type: 'separator' }, { role: 'cut', label: '剪切' }, { role: 'copy', label: '拷贝' }, { role: 'paste', label: '粘贴' }, { role: 'selectAll', label: '全选' }] },
   ]) : null);
 }
@@ -856,7 +1269,7 @@ function appMenu() {
 app.on('second-instance', () => showSheet());
 app.on('activate', () => showSheet());
 app.on('window-all-closed', () => {});
-app.on('before-quit', () => { quitting = true; store?.flush(); });
+app.on('before-quit', () => { quitting = true; store?.flush(); if (store) { store.backedUp = 0; store.backup(toField(Date.now()).slice(0, 10)); } });
 app.on('will-quit', () => { globalShortcut.unregisterAll(); store?.flush(); });
 
 app.whenReady().then(async () => {
@@ -867,7 +1280,14 @@ app.whenReady().then(async () => {
   });
   store = new Store(app.getPath('userData'), refresh);
   setZone(settings().zone);
+  store.backup(toField(Date.now()).slice(0, 10));
+  if (!store.local.reread) { // 4.0 以前有些写法会认岔（“每天早晚 8 点”只记了早上），按现在的认法补正一次
+    for (const n of [...store.notes.values()]) if (['desk', 'waiting'].includes(n.status)) { const fix = reread(n); if (fix) store.update(n.id, fix); }
+    store.local.reread = 1;
+    store.saveLocal();
+  }
   updater = new Updater({ version: app.getVersion(), local: store.local, save: () => store.saveLocal(), kit: () => system.update, on: () => settings().updates, onChange: refresh });
+  ai = new AI({ local: store.local, save: () => store.saveLocal(), http: (...args) => system.ai.http(...args), secret: system.ai.secret, onChange: refresh });
   phone = new Phone({
     local: store.local, save: () => store.saveLocal(), notes: () => [...store.notes.values()], driver: () => system.phone, alarm: () => settings().alarm,
     onDone: doneOnPhone, onMove: movedOnPhone, onChange: refresh,
@@ -877,8 +1297,9 @@ app.whenReady().then(async () => {
   if (store.firstRun) {
     const t = Date.now();
     ['点左边的框，办完一件勾一件', '在下面写新的，按回车就记下'].forEach((text, i) => store.create({ text, createdAt: t + i }));
-    ['捏住往下一扯，就收到纸底下', '办完的会划掉，放到这里'].forEach((text, i) => store.create({ text, status: 'done', createdAt: t - 2 + i, doneAt: t + i }));
+    ['捏住往下一扯，就收到纸底下', '办完的会划掉，放到这里'].forEach((text, i) => store.create({ text, status: 'done', createdAt: t - 2 + i, doneAt: t + i, demo: true })); // 演示用的，不算进统计
     store.local.sheet = {};
+    store.local.news = NEWS;
     store.saveLocal();
   }
   const draft = store.local.pad?.draft; // 上一版本子上没撕下来的草稿，也搬到纸上
@@ -898,11 +1319,10 @@ app.whenReady().then(async () => {
     if (process.uptime() > 15) app.relaunch();
     app.exit(1);
   });
-  screen.on('display-removed', () => { stageDisplay = null; if (alive(sheet)) sheet.setBounds(onScreen(sheet.getBounds())); });
-  screen.on('display-metrics-changed', () => { stageDisplay = null; });
+  for (const e of ['display-added', 'display-removed', 'display-metrics-changed']) screen.on(e, place);
   if (process.env.SILA_TEST && !app.isPackaged) {
     store.local.lastEvening = dayKey(Date.now()); // 傍晚跑测试也别冒出来，要测的自己打开
     const { run } = await import(pathToFileURL(process.env.SILA_TEST).toString());
-    run({ app, store, screen, activeNotes, onPaper, undo, windows: () => ({ sheet, list, stage }), CALLS, checkDue, wake, system, phone, updater, request, download, lock: (on) => { locked = on; if (on) leave(Date.now()); }, showSheet, openList, tearState: () => tear });
+    run({ app, store, screen, activeNotes, onPaper, pages, asText, undo, windows: () => ({ sheet, list, stage }), CALLS, checkDue, wake, system, phone, updater, ai, request, download, lock: (on) => { locked = on; if (on) leave(Date.now()); }, showSheet, openList, tearState: () => tear });
   }
 });

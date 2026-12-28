@@ -22,7 +22,7 @@ export const run = guard(async (c) => {
   await p.write('后天下午三点开会'); const meet = p.find('后天下午三点开会'); check('写“后天下午三点”：是北京的后天下午三点', iso(meet.due) === `${day('Asia/Shanghai', Date.now() + 48 * H)}T07:00`, iso(meet.due));
   await p.write('半小时后关火'); const fire = p.find('半小时后关火'); const f0 = fire.due; await p.write('每天早上9点吃药'); const pill = p.find('每天早上9点吃药');
   await p.write('交材料'); const paper = p.find('交材料'); sheet.webContents.send('sila:do', 'remind', paper.id); await sleep(200); const target = `${day('Asia/Shanghai', Date.now() + 72 * H)}T16:30`;
-  await js(sheet, `document.querySelector('.chips input').value=${JSON.stringify(target)}`); await p.chip('定好'); check('自己填的时间也按北京算', iso(paper.due) === `${target.slice(0, 10)}T08:30`, iso(paper.due));
+  await p.pick(...target.split('T')); check('自己填的时间也按北京算', iso(paper.due) === `${target.slice(0, 10)}T08:30`, iso(paper.due));
   check('纸上写的是北京的钟点', (await p.lines()).some((l) => l.startsWith('开会|') && l.includes('15:00')) && (await p.lines()).some((l) => l.startsWith('交材料|') && l.includes('16:30')), await p.lines()); await shot(sheet, 'zone-paper');
   await sleep(1000); check('手机上是同一个时刻', has('后天下午三点开会')?.due === meet.due && has('交材料')?.due === paper.due);
 

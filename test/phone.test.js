@@ -29,6 +29,12 @@ test('隔几小时的从上一次数起，过一会儿再算还是同样几条',
   expect(hours(wanted([n], at(24, 10)))).toBe('24日11点,24日13点,24日15点');
   expect([...wanted([n], at(24, 12)).keys()]).toEqual([...wanted([n], at(24, 10)).keys()]);
 });
+test('一天好几次的也管够一周；只在某一段时间里的，夜里不响', () => {
+  const twice = wanted([note({ due: at(24, 20), repeat: { kind: 'day', hour: 8, min: 0, more: [[20, 0]] } })], at(24, 10));
+  expect(hours(twice)).toStartWith('24日20点,25日8点,25日20点,26日8点'); expect(hours(twice)).toEndWith('31日8点'); expect(twice.size).toBe(14);
+  const work = wanted([note({ due: at(24, 17), repeat: { kind: 'every', ms: H, span: [9 * 60, 18 * 60], days: [1, 2, 3, 4, 5] } })], at(24, 16, 30));
+  expect(hours(work)).toBe('24日17点,24日18点,25日9点,25日10点,25日11点,25日12点,25日13点'); // 24 号周四、25 号周五
+});
 test('电脑关了几天：中间过掉的不留，今天这次往后都在', () => {
   expect(hours(wanted([note({ due: at(20, 9), repeat: { kind: 'day', hour: 9, min: 0 } })], at(24, 10))).startsWith('20日9点,25日9点,26日9点')).toBe(true);
 });
